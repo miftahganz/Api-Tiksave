@@ -1,11 +1,11 @@
-# tiksave (Python SDK)
+# tiksave-api (Python SDK)
 
 Zero-dependency Python client for [TikSave API](https://api.tiksave.web.id) (Python 3.9+).
 
 ## Install
 
 ```bash
-pip install tiksave
+pip install tiksave-api
 ```
 
 ## Usage

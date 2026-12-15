@@ -1,0 +1,110 @@
+name: Publish SDKs
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish-js-npm-and-jsr:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdks/js
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Build JS SDK
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Publish to npmjs (if version not yet published)
+        if: ${{ secrets.NPM_TOKEN != '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          if npm view "tiksave-api@${VER}" version >/dev/null 2>&1; then
+            echo "npm tiksave-api@${VER} already published, skipping"
+          else
+            npm publish --access public
+          fi
+
+      - name: Publish to JSR (if version not yet published)
+        run: |
+          VER=$(node -p "require('./jsr.json').version")
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://jsr.io/@tiksave/api/${VER}_meta.json")
+          if [ "$STATUS" = "200" ]; then
+            echo "JSR @tiksave/api@${VER} already published, skipping"
+          else
+            npx jsr publish --allow-slow-types
+          fi
+
+  publish-python-pypi:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdks/python
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Build Python SDK
+        run: uv build
+
+      - name: Publish to PyPI (if version not yet published)
+        if: ${{ secrets.PYPI_API_TOKEN != '' }}
+        env:
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          VER=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://pypi.org/pypi/tiksave-api/${VER}/json")
+          if [ "$STATUS" = "200" ]; then
+            echo "PyPI tiksave-api==${VER} already published, skipping"
+          else
+            uv publish
+          fi
+
+  tag-go-module:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdks/go
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build Go SDK
+        run: go build ./...
+
+      - name: Push Go submodule tag (if not exists)
+        run: |
+          VER=$(node -p "require('../js/package.json').version" 2>/dev/null || echo "0.1.0")
+          GO_TAG="sdks/go/v${VER}"
+          if ! git rev-parse "$GO_TAG" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag "$GO_TAG"
+            git push origin "$GO_TAG"
+          else
+            echo "Go tag ${GO_TAG} already exists, skipping"
+          fi

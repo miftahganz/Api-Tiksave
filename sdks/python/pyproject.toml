@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tiksave"
+name = "tiksave-api"
 version = "0.1.0"
 description = "Zero-dependency Python client SDK for the TikSave API gateway."
 readme = "README.md"

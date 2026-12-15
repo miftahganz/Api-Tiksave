@@ -1,4 +1,4 @@
-# tiksave (JS / TypeScript SDK)
+# tiksave-api (JS / TypeScript SDK)
 
 Zero-dependency TypeScript/JavaScript client for [TikSave API](https://api.tiksave.web.id). Works in Node.js 18+, Deno, Bun, browsers, and Cloudflare Workers.
 
@@ -6,16 +6,16 @@ Zero-dependency TypeScript/JavaScript client for [TikSave API](https://api.tiksa
 
 ```bash
 # npm
-npm install tiksave
+npm install tiksave-api
 
 # JSR
-npx jsr add @miftahganz/tiksave
+npx jsr add @tiksave/api
 ```
 
 ## Usage
 
 ```ts
-import { TikSaveClient } from 'tiksave';
+import { TikSaveClient } from 'tiksave-api';
 
 const client = new TikSaveClient();
 
