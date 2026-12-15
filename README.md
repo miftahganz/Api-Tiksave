@@ -19,6 +19,14 @@ Inputs: TikTok share links (including `vt.tiktok.com` short links), video IDs, u
 
 Media extraction covers watermark-free video playback with HTTP `Range` seeking, MP3 audio downloads with embedded ID3 metadata and cover art, and photo carousel downloads bundled as a single ZIP archive. Media links in responses are short token URLs under `/api/m/{token}`, not raw CDN links.
 
+## Client SDKs
+
+Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and request signing automatically:
+
+- [JavaScript / TypeScript (npm & JSR)](./sdks/js)
+- [Python (PyPI)](./sdks/python)
+- [Go (Go Module)](./sdks/go)
+
 ## Quickstart
 
 Protected `/api/*` routes need a short-lived session ticket plus HMAC-SHA256 request signing. The handshake is public and returns a session token and secret valid for 30 minutes.
