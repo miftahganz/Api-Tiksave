@@ -32,10 +32,13 @@ jobs:
           npm run build
 
       - name: Publish to npmjs (if version not yet published)
-        if: ${{ secrets.NPM_TOKEN != '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN secret not set, skipping npmjs"
+            exit 0
+          fi
           VER=$(node -p "require('./package.json').version")
           if npm view "tiksave-api@${VER}" version >/dev/null 2>&1; then
             echo "npm tiksave-api@${VER} already published, skipping"
@@ -67,10 +70,13 @@ jobs:
         run: uv build
 
       - name: Publish to PyPI (if version not yet published)
-        if: ${{ secrets.PYPI_API_TOKEN != '' }}
         env:
           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
         run: |
+          if [ -z "$UV_PUBLISH_TOKEN" ]; then
+            echo "PYPI_API_TOKEN secret not set, skipping PyPI"
+            exit 0
+          fi
           VER=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://pypi.org/pypi/tiksave-api/${VER}/json")
           if [ "$STATUS" = "200" ]; then
