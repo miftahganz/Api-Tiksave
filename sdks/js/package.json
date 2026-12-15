@@ -1,6 +1,6 @@
 {
   "name": "tiksave-api",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Zero-dependency TypeScript/JavaScript client SDK for the TikSave API gateway.",
   "type": "module",
   "main": "./dist/index.js",

@@ -111,6 +111,7 @@ jobs:
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git tag "$GO_TAG"
             git push origin "$GO_TAG"
+            curl -s "https://proxy.golang.org/github.com/miftahganz/Api-Tiksave/sdks/go/@v/v${VER}.info" || true
           else
             echo "Go tag ${GO_TAG} already exists, skipping"
           fi
