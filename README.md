@@ -4,9 +4,11 @@ REST API for extracting TikTok video streams, photo carousels, MP3 audio, creato
 
 [![API status](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.tiksave.web.id%2Fapi%2Fhealth&query=%24.status&label=api%20status)](https://api.tiksave.web.id/api/health)
 [![OpenAPI](https://img.shields.io/badge/OpenAPI-3.0.3-6ba539)](https://api.tiksave.web.id/api/openapi.json)
-[![Endpoints](https://img.shields.io/badge/endpoints-27-blue)](https://api.tiksave.web.id/openapi)
-[![Stack](https://img.shields.io/badge/stack-Rust%20%2B%20Axum-dea584)](#stack)
-[![Version](https://img.shields.io/badge/version-1.0.0-lightgrey)](https://api.tiksave.web.id/api/openapi.json)
+[![npm](https://img.shields.io/npm/v/tiksave-api?label=npm&color=cb3837)](https://www.npmjs.com/package/tiksave-api)
+[![JSR](https://jsr.io/badges/@tiksave/api)](https://jsr.io/@tiksave/api)
+[![PyPI](https://img.shields.io/pypi/v/tiksave-api?label=PyPI&color=3775a9)](https://pypi.org/project/tiksave-api/)
+[![Go Reference](https://pkg.go.dev/badge/github.com/miftahganz/Api-Tiksave/sdks/go.svg)](https://pkg.go.dev/github.com/miftahganz/Api-Tiksave/sdks/go)
+[![License: MIT](https://img.shields.io/badge/license-MIT-zinc)](./LICENSE)
 
 - Live gateway: https://api.tiksave.web.id
 - Interactive docs (Scalar, signs requests in the browser): https://api.tiksave.web.id/openapi
@@ -21,11 +23,38 @@ Media extraction covers watermark-free video playback with HTTP `Range` seeking,
 
 ## Client SDKs
 
-Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and request signing automatically:
+Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically.
 
-- [JavaScript / TypeScript (npm & JSR)](./sdks/js)
-- [Python (PyPI)](./sdks/python)
-- [Go (Go Module)](./sdks/go)
+| Platform | Package | Install | Docs |
+| --- | --- | --- | --- |
+| JavaScript / TypeScript | [`tiksave-api`](https://www.npmjs.com/package/tiksave-api) | `npm install tiksave-api` | [sdks/js](./sdks/js/README.md) |
+| JSR (Deno / Bun / Edge) | [`@tiksave/api`](https://jsr.io/@tiksave/api) | `npx jsr add @tiksave/api` | [sdks/js](./sdks/js/README.md) |
+| Python (3.9+) | [`tiksave-api`](https://pypi.org/project/tiksave-api/) | `pip install tiksave-api` | [sdks/python](./sdks/python/README.md) |
+| Go (1.21+) | [`sdks/go`](https://pkg.go.dev/github.com/miftahganz/Api-Tiksave/sdks/go) | `go get github.com/miftahganz/Api-Tiksave/sdks/go` | [sdks/go](./sdks/go/README.md) |
+
+```ts
+// JS / TypeScript
+import { TikSaveClient } from 'tiksave-api';
+
+const client = new TikSaveClient();
+const video = await client.download('https://vt.tiktok.com/ZSGAgYpyv/');
+const posts = await client.userPosts('mrbeast', { count: 10 });
+```
+
+```python
+# Python
+from tiksave import TikSaveClient
+
+client = TikSaveClient()
+video = client.download("https://vt.tiktok.com/ZSGAgYpyv/")
+posts = client.user_posts("mrbeast", count=10)
+```
+
+```go
+// Go
+client := tiksave.NewClient("")
+posts, err := client.UserPosts(context.Background(), "mrbeast", 10, "0")
+```
 
 ## Quickstart
 
@@ -108,8 +137,9 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 
 | Method | Path | Description |
 | --- | --- | --- |
+| `POST` | `/api/device/register` | Issue a signed `device_id` and `device_token` for per-device quotas |
 | `POST` | `/api/auth/handshake` | Issue HMAC session ticket |
-| `GET` | `/api/health` | Service and engine health status |
+| `GET` | `/api/health` | Service status, uptime, and live gateway metrics |
 
 ### Media and downloads
 
@@ -152,6 +182,17 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 | `POST` | `/api/hashtag/posts` | List posts under a hashtag or challenge_id |
 
 Request and response schemas for every operation live in the [OpenAPI spec](https://api.tiksave.web.id/api/openapi.json).
+
+## Rate limits
+
+| Scope | Limit |
+| --- | --- |
+| Registered device (`device_token`) | 45 requests / minute per device (90 / min IP cap) |
+| Unregistered session | 30 requests / minute per IP |
+| Device registration | 10 requests / minute per IP |
+| Media proxy (`/api/m/*`) | 180 requests / minute per IP |
+
+Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers. Requests exceeding the limit receive HTTP `429` (`RATE_LIMIT_EXCEEDED`) with a `Retry-After` header.
 
 ## Known limits
 
