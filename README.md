@@ -1,6 +1,6 @@
 # TikSave API
 
-REST API for extracting TikTok video streams, photo carousels, MP3 audio, creator profiles, comments, playlists, and search results as normalized JSON.
+REST API for TikTok data and media as normalized JSON: 38 endpoints covering video, photo, and MP3 extraction, search, creator profiles and analytics, live rooms, short drama catalogs, transcripts, and follower lists.
 
 [![API status](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.tiksave.web.id%2Fapi%2Fhealth&query=%24.status&label=api%20status)](https://api.tiksave.web.id/api/health)
 [![OpenAPI](https://img.shields.io/badge/OpenAPI-3.0.3-6ba539)](https://api.tiksave.web.id/api/openapi.json)
@@ -17,13 +17,15 @@ REST API for extracting TikTok video streams, photo carousels, MP3 audio, creato
 
 ## What it handles
 
-Inputs: TikTok share links (including `vt.tiktok.com` short links), video IDs, usernames, music IDs, hashtag names, and search keywords.
+Inputs: TikTok share links (including `vt.tiktok.com` short links), video IDs, usernames, music IDs, hashtag names, search keywords, live room IDs, and drama IDs.
 
-Media extraction covers watermark-free video playback with HTTP `Range` seeking, MP3 audio downloads with embedded ID3 metadata and cover art, and photo carousel downloads bundled as a single ZIP archive. Media links in responses are short token URLs under `/api/m/{token}`, not raw CDN links.
+Media extraction covers watermark-free video playback with HTTP `Range` seeking, MP3 audio downloads with embedded ID3 metadata and cover art, and photo carousel downloads bundled as a single ZIP archive. Download responses list every quality variant with resolution, codec, format, and byte size in `data.qualities`, so clients can pick a smaller file. Media links in responses are short token URLs under `/api/m/{token}`, not raw CDN links, and they expire after two hours (`media_expires_at` in the response); request a fresh link by calling the same endpoint again.
+
+Errors are consistent: English messages with a stable `error_code` you can branch on, for example `USER_NOT_FOUND`, `FOLLOWING_PRIVATE`, `VIDEO_REGION_RESTRICTED`, and `MEDIA_LINK_EXPIRED`, with matching HTTP status codes.
 
 ## Client SDKs
 
-Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically.
+Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically. Typed helpers cover the core endpoints; the generic `request()` helper covers the rest, including the newer live, drama, transcript, and analytics endpoints.
 
 | Platform | Package | Install | Docs |
 | --- | --- | --- | --- |
@@ -131,27 +133,17 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 
 ## Endpoints
 
-27 operations in the current OpenAPI spec, grouped by job.
-
-### Session and health
-
-| Method | Path | Description |
-| --- | --- | --- |
-| `POST` | `/api/device/register` | Issue a signed `device_id` and `device_token` for per-device quotas |
-| `POST` | `/api/auth/handshake` | Issue HMAC session ticket |
-| `GET` | `/api/health` | Service status, uptime, and live gateway metrics |
+38 data endpoints in the current OpenAPI spec, grouped by job, plus session, health, and media-token routes.
 
 ### Media and downloads
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/download` | Extract HD video, photo slides, and music metadata |
+| `POST` | `/api/download` | Extract video, photo slides, and music metadata, with quality variants and byte sizes |
+| `POST` | `/api/video/transcript` | Video transcript with timestamps, exportable as SRT or VTT |
 | `GET` | `/api/download/audio` | Download MP3 with embedded ID3v2 tags and cover art |
 | `GET` | `/api/download/photos` | Download photo carousel as ZIP archive |
 | `GET` | `/api/m/{token}` | Stream media token URL with HTTP Range support |
-| `POST` | `/api/comments` | List top-level comments for a post |
-| `POST` | `/api/comment/replies` | List replies for a comment |
-| `POST` | `/api/related` | List related videos for an item |
 
 ### Search and discovery
 
@@ -164,8 +156,9 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 | `POST` | `/api/search/suggest` | Keyword autocomplete suggestions |
 | `POST` | `/api/explore` | Browse category explore feed |
 | `POST` | `/api/recommend` | Fetch regional For You feed |
+| `POST` | `/api/related` | List related videos for an item |
 
-### Creators, playlists, music, and hashtags
+### Creators and social
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -175,11 +168,56 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 | `POST` | `/api/user/favorites` | List creator public favorite videos |
 | `POST` | `/api/user/story` | List creator active stories |
 | `POST` | `/api/user/playlists` | List creator public playlists (mixes) |
+| `POST` | `/api/user/followers` | List followers, one page of 30 per request |
+| `POST` | `/api/user/following` | List following, one page of 30 per request |
+| `POST` | `/api/user/suggested` | List suggested accounts for a creator |
 | `POST` | `/api/playlist/posts` | List videos inside a creator playlist or mix |
+| `POST` | `/api/comments` | List top-level comments for a post |
+| `POST` | `/api/comment/replies` | List replies for a comment |
+
+### Creator analytics
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/analytics/creator` | Engagement rate, consistency, best posting time, and trend computed from recent posts |
+
+### Live
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/live/search` | Search live rooms by keyword |
+| `POST` | `/api/live/feed` | Live discovery feed |
+| `POST` | `/api/live/detail` | Live room detail |
+| `POST` | `/api/live/check-alive` | Check whether a room is still live |
+| `POST` | `/api/live/ranklist` | Top viewers of a live room |
+| `POST` | `/api/live/gifts` | Live gift catalog |
+
+### Short drama
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/drama/categories` | Drama category list, localized |
+| `POST` | `/api/drama/list` | Themed drama list for a region |
+| `POST` | `/api/drama/detail` | Drama detail and episode count |
+| `POST` | `/api/drama/episodes` | Episode list for a drama |
+| `POST` | `/api/drama/recommendations` | Recommended dramas |
+
+### Music and hashtags
+
+| Method | Path | Description |
+| --- | --- | --- |
 | `POST` | `/api/music/detail` | Fetch sound and music metadata |
 | `POST` | `/api/music/posts` | List posts using a sound or music ID |
 | `POST` | `/api/hashtag/detail` | Fetch hashtag and challenge metadata |
 | `POST` | `/api/hashtag/posts` | List posts under a hashtag or challenge_id |
+
+### Session and health
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/device/register` | Issue a signed `device_id` and `device_token` for per-device quotas |
+| `POST` | `/api/auth/handshake` | Issue HMAC session ticket |
+| `GET` | `/api/health` | Service status and average latency |
 
 Request and response schemas for every operation live in the [OpenAPI spec](https://api.tiksave.web.id/api/openapi.json).
 
@@ -196,7 +234,10 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit
 
 ## Known limits
 
-- Search endpoints can return `502` when the upstream is saturated. Retry with backoff instead of hammering; a fresh handshake is cheap if the ticket expired.
+- Upstream failures return a clear English error with a stable `error_code` and a matching HTTP status, for example `UPSTREAM_EMPTY` or `UPSTREAM_TIMEOUT` with `503`. Retry transient errors with backoff instead of hammering; a fresh handshake is cheap if the ticket expired.
+- Media links expire after two hours. On `MEDIA_LINK_EXPIRED`, call the original endpoint again with the same item ID to get a fresh link.
+- Transcripts depend on caption tracks TikTok generated for the video. Not every video has one; the response says `has_transcript: false` instead of failing. Automatic captions can be inaccurate.
+- Creator analytics is computed from a sample of recent posts, not official TikTok analytics. The response states the sample it used.
 - Session tickets expire after 30 minutes. Re-run the handshake instead of reusing an old signature.
 - There is no dedicated search-by-sound endpoint yet. Search videos first, take the music ID from a result, then call `/api/music/posts`.
 
