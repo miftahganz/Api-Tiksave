@@ -125,8 +125,12 @@ Gateway rate limits:
 | Unregistered session | 30 requests / minute per IP |
 | Device registration | 10 requests / minute per IP |
 | Media proxy (`/api/m/*`) | 180 requests / minute per IP |
+| Free path total | 100 requests / day per IP |
+| Free path search + downloads | 30 requests / day per IP |
 
 When a limit is exceeded, the gateway responds with HTTP `429` (`RATE_LIMIT_EXCEEDED`), and `TikSaveError.retryAfter` contains the wait time in seconds.
+
+The SDK runs on the free handshake path: 22 core endpoints. Premium endpoints (live, drama, transcript, creator analytics, followers/following/suggested) need an API.market key (https://api.market/store/mxltic/tiktok-data-api) and return HTTP `403` with `error_code` `PREMIUM_ENDPOINT` here. Daily free quotas return HTTP `429` with `FREE_QUOTA_EXCEEDED` or `FREE_HEAVY_QUOTA_EXCEEDED` and a `retry_after` wait.
 
 ## License
 

@@ -11,6 +11,7 @@ REST API for TikTok data and media as normalized JSON: 38 endpoints covering vid
 [![License: MIT](https://img.shields.io/badge/license-MIT-zinc)](./LICENSE)
 
 - Live gateway: https://api.tiksave.web.id
+- API.market plans (all 38 endpoints): https://api.market/store/mxltic/tiktok-data-api
 - Interactive docs (Scalar, signs requests in the browser): https://api.tiksave.web.id/openapi
 - OpenAPI spec: https://api.tiksave.web.id/api/openapi.json
 - Health and live metrics: https://api.tiksave.web.id/api/health
@@ -25,7 +26,7 @@ Errors are consistent: English messages with a stable `error_code` you can branc
 
 ## Client SDKs
 
-Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically. Typed helpers cover the core endpoints; the generic `request()` helper covers the rest, including the newer live, drama, transcript, and analytics endpoints.
+Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically. Typed helpers cover the core endpoints. The SDKs run on the free handshake path, which covers the 22 core endpoints at 100 requests per day per IP (search and downloads share a 30 per day sub-quota). Premium endpoints (live, drama, transcript, creator analytics, followers/following/suggested) need an API.market key; calling them through the SDK returns HTTP 403 with `error_code` `PREMIUM_ENDPOINT`.
 
 | Platform | Package | Install | Docs |
 | --- | --- | --- | --- |
@@ -133,14 +134,14 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 
 ## Endpoints
 
-38 data endpoints in the current OpenAPI spec, grouped by job, plus session, health, and media-token routes.
+38 data endpoints in the current OpenAPI spec, grouped by job, plus session, health, and media-token routes. Endpoints marked **Premium** need an API.market key; the other 22 are the free core set.
 
 ### Media and downloads
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `POST` | `/api/download` | Extract video, photo slides, and music metadata, with quality variants and byte sizes |
-| `POST` | `/api/video/transcript` | Video transcript with timestamps, exportable as SRT or VTT |
+| `POST` | `/api/video/transcript` | Video transcript with timestamps, exportable as SRT or VTT **Premium** |
 | `GET` | `/api/download/audio` | Download MP3 with embedded ID3v2 tags and cover art |
 | `GET` | `/api/download/photos` | Download photo carousel as ZIP archive |
 | `GET` | `/api/m/{token}` | Stream media token URL with HTTP Range support |
@@ -168,20 +169,20 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 | `POST` | `/api/user/favorites` | List creator public favorite videos |
 | `POST` | `/api/user/story` | List creator active stories |
 | `POST` | `/api/user/playlists` | List creator public playlists (mixes) |
-| `POST` | `/api/user/followers` | List followers, one page of 30 per request |
-| `POST` | `/api/user/following` | List following, one page of 30 per request |
-| `POST` | `/api/user/suggested` | List suggested accounts for a creator |
+| `POST` | `/api/user/followers` | List followers, one page of 30 per request **Premium** |
+| `POST` | `/api/user/following` | List following, one page of 30 per request **Premium** |
+| `POST` | `/api/user/suggested` | List suggested accounts for a creator **Premium** |
 | `POST` | `/api/playlist/posts` | List videos inside a creator playlist or mix |
 | `POST` | `/api/comments` | List top-level comments for a post |
 | `POST` | `/api/comment/replies` | List replies for a comment |
 
-### Creator analytics
+### Creator analytics (**Premium**)
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/analytics/creator` | Engagement rate, consistency, best posting time, and trend computed from recent posts |
+| `POST` | `/api/analytics/creator` | Engagement rate, consistency, best posting time, and trend computed from recent posts **Premium** |
 
-### Live
+### Live (**Premium**)
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -192,7 +193,7 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 | `POST` | `/api/live/ranklist` | Top viewers of a live room |
 | `POST` | `/api/live/gifts` | Live gift catalog |
 
-### Short drama
+### Short drama (**Premium**)
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -221,16 +222,23 @@ Prefer not to sign by hand? The interactive docs at [api.tiksave.web.id/openapi]
 
 Request and response schemas for every operation live in the [OpenAPI spec](https://api.tiksave.web.id/api/openapi.json).
 
-## Rate limits
+## Free path, premium endpoints, and rate limits
+
+Two ways in:
+
+- **Free handshake path** (what the SDKs use): the 22 core endpoints, 100 requests per day per IP, with search and download endpoints sharing a tighter sub-quota of 30 per day per IP. Quotas use a fixed 24-hour window starting at your first request in the window.
+- **API.market plans**: all 38 endpoints, including the 16 premium ones (live, drama, transcript, creator analytics, followers/following/suggested), with plan quotas instead of the free limits. Get a key at https://api.market/store/mxltic/tiktok-data-api. The landing page and Scalar docs can demo premium endpoints within a small per-IP daily demo limit.
 
 | Scope | Limit |
 | --- | --- |
+| Free path total | 100 requests / day per IP (`FREE_QUOTA_EXCEEDED`) |
+| Free path search + downloads | 30 requests / day per IP (`FREE_HEAVY_QUOTA_EXCEEDED`) |
 | Registered device (`device_token`) | 45 requests / minute per device (90 / min IP cap) |
 | Unregistered session | 30 requests / minute per IP |
 | Device registration | 10 requests / minute per IP |
 | Media proxy (`/api/m/*`) | 180 requests / minute per IP |
 
-Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers. Requests exceeding the limit receive HTTP `429` (`RATE_LIMIT_EXCEEDED`) with a `Retry-After` header.
+Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers for the per-minute limit, plus `X-Free-Quota-Limit`, `X-Free-Quota-Remaining`, and `X-Free-Quota-Reset` (Unix seconds) on free-path data requests. Requests exceeding a limit receive HTTP `429` with a `Retry-After` header; daily-quota errors also carry `quota_reset_at`. Premium endpoints on the free path receive HTTP `403` with `error_code` `PREMIUM_ENDPOINT`.
 
 ## Known limits
 
@@ -238,6 +246,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit
 - Media links expire after two hours. On `MEDIA_LINK_EXPIRED`, call the original endpoint again with the same item ID to get a fresh link.
 - Transcripts depend on caption tracks TikTok generated for the video. Not every video has one; the response says `has_transcript: false` instead of failing. Automatic captions can be inaccurate.
 - Creator analytics is computed from a sample of recent posts, not official TikTok analytics. The response states the sample it used.
+- Premium endpoints called through the free handshake path return `403 PREMIUM_ENDPOINT`; that is a plan boundary, not a transient error, so do not retry it. Daily free quotas return `429 FREE_QUOTA_EXCEEDED` or `FREE_HEAVY_QUOTA_EXCEEDED` with `retry_after` and `quota_reset_at`.
 - Session tickets expire after 30 minutes. Re-run the handshake instead of reusing an old signature.
 - There is no dedicated search-by-sound endpoint yet. Search videos first, take the music ID from a result, then call `/api/music/posts`.
 
