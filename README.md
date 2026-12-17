@@ -26,7 +26,7 @@ Errors are consistent: English messages with a stable `error_code` you can branc
 
 ## Client SDKs
 
-Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically. Typed helpers cover the core endpoints. The SDKs run on the free handshake path, which covers the 22 core endpoints at 50 requests per day per IP (search and downloads share a 30 per day sub-quota). Premium endpoints (live, drama, transcript, creator analytics, followers/following/suggested) need an API.market key; calling them through the SDK returns HTTP 403 with `error_code` `PREMIUM_ENDPOINT`.
+Zero-dependency client SDKs cover all 38 endpoints with typed helpers, in two modes. Without a key they run the free handshake path: device registration, session handshake, and HMAC-SHA256 signing handled for you, 22 core endpoints at 50 requests per day per IP (search and downloads share a 30 per day sub-quota), and premium endpoints return HTTP 403 with `error_code` `PREMIUM_ENDPOINT`. With an API.market key (`apiKey` in JS, `api_key` in Python, `NewMarketplaceClient` in Go) the same helpers call the marketplace gateway and all 38 endpoints are available under plan quotas. Errors expose `error_code`, `retry_after`, `quota_reset_at`, and `marketplace_url` as typed fields, and free-path quota headers are readable after each request. Version 0.1.3; see [CHANGELOG.md](./CHANGELOG.md).
 
 | Platform | Package | Install | Docs |
 | --- | --- | --- | --- |
@@ -36,27 +36,44 @@ Zero-dependency client SDKs handle device registration (`/api/device/register`),
 | Go (1.21+) | [`sdks/go`](https://pkg.go.dev/github.com/miftahganz/Api-Tiksave/sdks/go) | `go get github.com/miftahganz/Api-Tiksave/sdks/go` | [sdks/go](./sdks/go/README.md) |
 
 ```ts
-// JS / TypeScript
+// JS / TypeScript, free path
 import { TikSaveClient } from 'tiksave-api';
 
 const client = new TikSaveClient();
 const video = await client.download('https://vt.tiktok.com/ZSGAgYpyv/');
 const posts = await client.userPosts('mrbeast', { count: 10 });
+
+// With an API.market key, premium helpers work too
+const paid = new TikSaveClient({ apiKey: process.env.TIKSAVE_API_KEY });
+const analytics = await paid.creatorAnalytics('mrbeast', { sampleSize: 30 });
+const transcript = await paid.videoTranscript('7706755650570751262', { format: 'srt' });
 ```
 
 ```python
-# Python
+# Python, free path
+import os
+
 from tiksave import TikSaveClient
 
 client = TikSaveClient()
 video = client.download("https://vt.tiktok.com/ZSGAgYpyv/")
 posts = client.user_posts("mrbeast", count=10)
+
+# With an API.market key, premium helpers work too
+paid = TikSaveClient(api_key=os.environ["TIKSAVE_API_KEY"])
+analytics = paid.creator_analytics("mrbeast", sample_size=30)
+transcript = paid.video_transcript("7706755650570751262", format="srt")
 ```
 
 ```go
-// Go
+// Go, free path
 client := tiksave.NewClient("")
 posts, err := client.UserPosts(context.Background(), "mrbeast", 10, "0")
+
+// With an API.market key, premium helpers work too
+paid := tiksave.NewMarketplaceClient(os.Getenv("TIKSAVE_API_KEY"))
+analytics, err := paid.CreatorAnalytics(context.Background(), "mrbeast", 30)
+transcript, err := paid.VideoTranscript(context.Background(), "7706755650570751262", "en", "srt")
 ```
 
 ## Quickstart

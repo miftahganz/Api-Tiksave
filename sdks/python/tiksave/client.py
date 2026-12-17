@@ -11,6 +11,32 @@ from typing import Any, Dict, Optional
 EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 AUTH_QUERY_KEYS = {"ts", "timestamp", "sig", "signature", "nonce", "session"}
 
+VERSION = "0.1.3"
+FREE_BASE_URL = "https://api.tiksave.web.id"
+MARKETPLACE_BASE_URL = "https://prod.api.market/api/v1/mxltic/tiktok-data-api"
+MARKETPLACE_URL = "https://api.market/store/mxltic/tiktok-data-api"
+
+# Endpoints that need an API.market key. The free handshake path
+# returns 403 PREMIUM_ENDPOINT for these.
+PREMIUM_ENDPOINTS = (
+    "/api/live/search",
+    "/api/live/detail",
+    "/api/live/check-alive",
+    "/api/live/feed",
+    "/api/live/ranklist",
+    "/api/live/gifts",
+    "/api/drama/categories",
+    "/api/drama/list",
+    "/api/drama/detail",
+    "/api/drama/episodes",
+    "/api/drama/recommendations",
+    "/api/video/transcript",
+    "/api/analytics/creator",
+    "/api/user/followers",
+    "/api/user/following",
+    "/api/user/suggested",
+)
+
 
 class TikSaveError(Exception):
     def __init__(
@@ -23,8 +49,26 @@ class TikSaveError(Exception):
         super().__init__(message)
         self.status = status
         self.body = body or {}
-        self.code = self.body.get("error")
+        # Stable machine-readable code, for example PREMIUM_ENDPOINT.
+        self.code = self.body.get("error_code") or self.body.get("error")
+        self.error_code = self.code
         self.retry_after = retry_after or self.body.get("retry_after")
+        # Unix seconds when the daily free quota resets, on quota errors.
+        self.quota_reset_at = self.body.get("quota_reset_at")
+        self.quota_limit = self.body.get("quota_limit")
+        self.marketplace_url = self.body.get("marketplace_url")
+
+    @property
+    def is_premium_endpoint(self) -> bool:
+        return self.code == "PREMIUM_ENDPOINT"
+
+    @property
+    def is_quota_exceeded(self) -> bool:
+        return self.code in (
+            "FREE_QUOTA_EXCEEDED",
+            "FREE_HEAVY_QUOTA_EXCEEDED",
+            "DEMO_QUOTA_EXCEEDED",
+        )
 
 
 def _canonical_query(params: Optional[Dict[str, Any]]) -> str:
@@ -42,22 +86,59 @@ def _canonical_query(params: Optional[Dict[str, Any]]) -> str:
     )
 
 
+def _clean(body: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in body.items() if v is not None}
+
+
+def _parse_quota(headers: Any) -> Optional[Dict[str, int]]:
+    names = {
+        "limit": "x-free-quota-limit",
+        "remaining": "x-free-quota-remaining",
+        "reset": "x-free-quota-reset",
+        "heavy_limit": "x-free-heavy-quota-limit",
+        "heavy_remaining": "x-free-heavy-quota-remaining",
+        "heavy_reset": "x-free-heavy-quota-reset",
+        "demo_limit": "x-demo-quota-limit",
+        "demo_remaining": "x-demo-quota-remaining",
+        "demo_reset": "x-demo-quota-reset",
+    }
+    quota: Dict[str, int] = {}
+    for key, header in names.items():
+        raw = headers.get(header) if headers is not None else None
+        if raw is not None and str(raw).lstrip("-").isdigit():
+            quota[key] = int(raw)
+    return quota or None
+
+
 class TikSaveClient:
+    """Client for the TikSave API.
+
+    Without api_key it uses the free handshake path: 22 core endpoints,
+    50 requests per day per IP. With an API.market key it calls the
+    marketplace gateway and all 38 endpoints are available.
+    """
+
     def __init__(
         self,
-        base_url: str = "https://api.tiksave.web.id",
+        base_url: Optional[str] = None,
+        api_key: str = "",
         device_id: str = "",
         device_token: str = "",
         client_id: str = "tiksave_py",
         platform: str = "python",
         timeout: float = 30.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.marketplace = bool(api_key)
+        fallback = MARKETPLACE_BASE_URL if self.marketplace else FREE_BASE_URL
+        self.base_url = (base_url or fallback).rstrip("/")
         self.device_id = device_id
         self.device_token = device_token
         self.client_id = client_id
         self.platform = platform
         self.timeout = timeout
+        # Quota headers from the most recent free-path response.
+        self.last_quota: Optional[Dict[str, int]] = None
         self._session_token = ""
         self._session_secret = ""
         self._expires_at = 0
@@ -71,7 +152,7 @@ class TikSaveClient:
             headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "User-Agent": "tiksave-python/0.1.0",
+                "User-Agent": f"tiksave-python/{VERSION}",
             },
         )
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -120,37 +201,46 @@ class TikSaveClient:
         body: Optional[Dict[str, Any]] = None,
         query: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        self._ensure_session()
         method_up = method.upper()
-        ts = str(int(time.time() * 1000))
-        nonce = str(uuid.uuid4())
         raw_bytes = (
-            json.dumps(body, separators=(",", ":")).encode("utf-8")
+            json.dumps(_clean(body), separators=(",", ":")).encode("utf-8")
             if method_up == "POST" and body is not None
             else b""
         )
-        body_hash = (
-            hashlib.sha256(raw_bytes).hexdigest() if raw_bytes else EMPTY_BODY_SHA256
-        )
         cq = _canonical_query(query)
-        canonical = f"{method_up}\n{path}\n{cq}\n{body_hash}\n{ts}\n{nonce}"
-        sig = hmac.new(
-            self._session_secret.encode("utf-8"),
-            canonical.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-
         url = f"{self.base_url}{path}" + (f"?{cq}" if cq else "")
         headers = {
             "Accept": "application/json",
-            "User-Agent": "tiksave-python/0.1.0",
-            "x-tiksave-timestamp": ts,
-            "x-tiksave-nonce": nonce,
-            "x-tiksave-session": self._session_token,
-            "x-tiksave-signature": sig,
+            "User-Agent": f"tiksave-python/{VERSION}",
         }
         if raw_bytes:
             headers["Content-Type"] = "application/json"
+
+        if self.marketplace:
+            headers["x-api-market-key"] = self.api_key
+        else:
+            self._ensure_session()
+            ts = str(int(time.time() * 1000))
+            nonce = str(uuid.uuid4())
+            body_hash = (
+                hashlib.sha256(raw_bytes).hexdigest()
+                if raw_bytes
+                else EMPTY_BODY_SHA256
+            )
+            canonical = f"{method_up}\n{path}\n{cq}\n{body_hash}\n{ts}\n{nonce}"
+            sig = hmac.new(
+                self._session_secret.encode("utf-8"),
+                canonical.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            headers.update(
+                {
+                    "x-tiksave-timestamp": ts,
+                    "x-tiksave-nonce": nonce,
+                    "x-tiksave-session": self._session_token,
+                    "x-tiksave-signature": sig,
+                }
+            )
 
         req = urllib.request.Request(
             url,
@@ -160,7 +250,13 @@ class TikSaveClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                quota = _parse_quota(resp.headers)
+                if quota:
+                    self.last_quota = quota
+                data = json.loads(resp.read().decode("utf-8"))
+                if quota and isinstance(data, dict):
+                    data["quota"] = quota
+                return data
         except urllib.error.HTTPError as exc:
             raw_err = exc.read().decode("utf-8", errors="replace")
             try:
@@ -169,7 +265,7 @@ class TikSaveClient:
                 err_body = {"message": raw_err}
             if exc.code == 401 and err_body.get("error") == "SESSION_EXPIRED_OR_INVALID":
                 self._session_token = ""
-            ra = exc.headers.get("retry-after")
+            ra = exc.headers.get("retry-after") if exc.headers else None
             raise TikSaveError(
                 err_body.get("message") or f"HTTP {exc.code}",
                 exc.code,
@@ -178,6 +274,14 @@ class TikSaveClient:
             ) from exc
 
     def signed_url(self, path: str, query: Dict[str, Any]) -> str:
+        """Signed download URL. Free handshake path only."""
+        if self.marketplace:
+            raise TikSaveError(
+                "Signed URLs need the free handshake path. Create a client "
+                "without api_key for audio and photo ZIP downloads.",
+                400,
+                {"error_code": "FREE_PATH_ONLY"},
+            )
         self._ensure_session()
         ts = str(int(time.time() * 1000))
         nonce = str(uuid.uuid4())
@@ -195,11 +299,37 @@ class TikSaveClient:
         return f"{self.base_url}{path}?{prefix}{auth_qs}"
 
     def health(self) -> Dict[str, Any]:
-        with urllib.request.urlopen(f"{self.base_url}/api/health", timeout=self.timeout) as r:
+        base = FREE_BASE_URL if self.marketplace else self.base_url
+        with urllib.request.urlopen(f"{base}/api/health", timeout=self.timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
-    def download(self, url_or_id: str) -> Dict[str, Any]:
-        return self.request("POST", "/api/download", {"url": url_or_id})
+    def _post(self, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self.request("POST", path, body or {})
+
+    @staticmethod
+    def _user_body(username: str, sec_uid: Optional[str], extra: Dict[str, Any]) -> Dict[str, Any]:
+        body = dict(extra)
+        if sec_uid:
+            body["sec_uid"] = sec_uid
+        elif username.startswith("MS4w"):
+            body["sec_uid"] = username
+        else:
+            body["username"] = username
+        return body
+
+    # Media and comments
+
+    def download(self, url_or_id: str, fresh: bool = False) -> Dict[str, Any]:
+        """Metadata plus quality variants with size_bytes in data.qualities.
+
+        Media links expire after two hours. Call again with the item ID
+        for a fresh link.
+        """
+        body: Dict[str, Any] = (
+            {"item_id": url_or_id} if url_or_id.isdigit() else {"url": url_or_id}
+        )
+        body["fresh"] = fresh
+        return self._post("/api/download", body)
 
     def download_audio_url(self, url_or_id: str) -> str:
         return self.signed_url("/api/download/audio", {"url": url_or_id})
@@ -210,65 +340,214 @@ class TikSaveClient:
             {"item_id": item_id_or_url, "include_audio": str(include_audio).lower()},
         )
 
-    def search_video(self, keyword: str, count: int = 12, cursor: int = 0, region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/search/video", {"keyword": keyword, "count": count, "cursor": cursor, "region": region})
-
-    def search_photo(self, keyword: str, count: int = 12, cursor: int = 0, region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/search/photo", {"keyword": keyword, "count": count, "cursor": cursor, "region": region})
-
-    def search_general(self, keyword: str, count: int = 12, cursor: int = 0, region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/search/general", {"keyword": keyword, "count": count, "cursor": cursor, "region": region})
-
-    def search_user(self, keyword: str, count: int = 12, cursor: int = 0) -> Dict[str, Any]:
-        return self.request("POST", "/api/search/user", {"keyword": keyword, "count": count, "cursor": cursor})
-
-    def search_suggest(self, keyword: str) -> Dict[str, Any]:
-        return self.request("POST", "/api/search/suggest", {"keyword": keyword})
-
-    def explore(self, count: int = 12, category: str = "trending", region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/explore", {"count": count, "category": category, "region": region})
-
-    def recommend(self, count: int = 12, region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/recommend", {"count": count, "region": region})
-
-    def related(self, item_id: str, count: int = 12) -> Dict[str, Any]:
-        return self.request("POST", "/api/related", {"item_id": item_id, "count": count})
-
-    def comments(self, url_or_id: str, count: int = 20, cursor: int = 0) -> Dict[str, Any]:
-        return self.request("POST", "/api/comments", {"url": url_or_id, "count": count, "cursor": cursor})
+    def comments(self, aweme_id_or_url: str, count: int = 20, cursor: int = 0) -> Dict[str, Any]:
+        body: Dict[str, Any] = (
+            {"aweme_id": aweme_id_or_url}
+            if aweme_id_or_url.isdigit()
+            else {"url": aweme_id_or_url}
+        )
+        body.update({"count": count, "cursor": cursor})
+        return self._post("/api/comments", body)
 
     def comment_replies(self, item_id: str, comment_id: str, count: int = 20, cursor: int = 0) -> Dict[str, Any]:
-        return self.request("POST", "/api/comment/replies", {"item_id": item_id, "comment_id": comment_id, "count": count, "cursor": cursor})
+        return self._post(
+            "/api/comment/replies",
+            {"item_id": item_id, "comment_id": comment_id, "count": count, "cursor": cursor},
+        )
 
-    def user_detail(self, unique_id: str) -> Dict[str, Any]:
-        return self.request("POST", "/api/user/detail", {"unique_id": unique_id})
+    def related(self, item_id: str, count: int = 12) -> Dict[str, Any]:
+        return self._post("/api/related", {"item_id": item_id, "count": count})
 
-    def user_posts(self, unique_id: str, count: int = 16, cursor: str = "0") -> Dict[str, Any]:
-        return self.request("POST", "/api/user/posts", {"unique_id": unique_id, "count": count, "cursor": cursor})
+    # Search and discovery
 
-    def user_reposts(self, unique_id: str, count: int = 16, cursor: str = "0") -> Dict[str, Any]:
-        return self.request("POST", "/api/user/reposts", {"unique_id": unique_id, "count": count, "cursor": cursor})
+    def search_video(self, keyword: str, count: int = 12, cursor: int = 0, region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/search/video", {"keyword": keyword, "count": count, "cursor": cursor, "region": region})
 
-    def user_favorites(self, unique_id: str, count: int = 16, cursor: str = "0") -> Dict[str, Any]:
-        return self.request("POST", "/api/user/favorites", {"unique_id": unique_id, "count": count, "cursor": cursor})
+    def search_photo(self, keyword: str, count: int = 12, cursor: int = 0, region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/search/photo", {"keyword": keyword, "count": count, "cursor": cursor, "region": region})
 
-    def user_story(self, unique_id: str, count: int = 10, cursor: str = "0") -> Dict[str, Any]:
-        return self.request("POST", "/api/user/story", {"unique_id": unique_id, "count": count, "cursor": cursor})
+    def search_general(self, keyword: str, count: int = 12, cursor: int = 0, region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/search/general", {"keyword": keyword, "count": count, "cursor": cursor, "region": region})
 
-    def user_playlists(self, unique_id: str, count: int = 20, cursor: str = "0") -> Dict[str, Any]:
-        return self.request("POST", "/api/user/playlists", {"unique_id": unique_id, "count": count, "cursor": cursor})
+    def search_user(self, keyword: str, count: int = 12, cursor: int = 0, region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/search/user", {"keyword": keyword, "count": count, "cursor": cursor, "region": region})
 
-    def playlist_posts(self, mix_id: str, count: int = 20, cursor: str = "0") -> Dict[str, Any]:
-        return self.request("POST", "/api/playlist/posts", {"mix_id": mix_id, "count": count, "cursor": cursor})
+    def search_suggest(self, keyword: str, region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/search/suggest", {"keyword": keyword, "region": region})
 
-    def music_detail(self, music_id_or_url: str, region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/music/detail", {"music_id": music_id_or_url, "region": region})
+    def explore(self, count: int = 12, cursor: int = 0, category: str = "trending", region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/explore", {"count": count, "cursor": cursor, "category": category, "region": region})
 
-    def music_posts(self, music_id_or_url: str, count: int = 20, cursor: str = "0", region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/music/posts", {"music_id": music_id_or_url, "count": count, "cursor": cursor, "region": region})
+    def recommend(self, count: int = 12, region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/recommend", {"count": count, "region": region})
+
+    # Creators and playlists
+
+    def user_detail(self, username: str, sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        return self._post("/api/user/detail", self._user_body(username, sec_uid, {}))
+
+    def user_posts(self, username: str, count: int = 16, cursor: str = "0", sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        return self._post("/api/user/posts", self._user_body(username, sec_uid, {"count": count, "cursor": cursor}))
+
+    def user_reposts(self, username: str, count: int = 16, cursor: str = "0", sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        return self._post("/api/user/reposts", self._user_body(username, sec_uid, {"count": count, "cursor": cursor}))
+
+    def user_favorites(self, username: str, count: int = 16, cursor: str = "0", sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        return self._post("/api/user/favorites", self._user_body(username, sec_uid, {"count": count, "cursor": cursor}))
+
+    def user_story(self, username: str, count: int = 10, cursor: str = "0", sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        return self._post("/api/user/story", self._user_body(username, sec_uid, {"count": count, "cursor": cursor}))
+
+    def user_playlists(self, username: str, count: int = 20, cursor: str = "0", sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        return self._post("/api/user/playlists", self._user_body(username, sec_uid, {"count": count, "cursor": cursor}))
+
+    def playlist_posts(self, mix_id: str, count: int = 20, cursor: str = "0", region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/playlist/posts", {"mix_id": mix_id, "count": count, "cursor": cursor, "region": region})
+
+    # Music and hashtags
+
+    def music_detail(self, music_id: str, region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/music/detail", {"music_id": music_id, "region": region})
+
+    def music_posts(self, music_id: str, count: int = 20, cursor: str = "0", region: str = "ID") -> Dict[str, Any]:
+        return self._post("/api/music/posts", {"music_id": music_id, "count": count, "cursor": cursor, "region": region})
 
     def hashtag_detail(self, hashtag: str, region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/hashtag/detail", {"hashtag": hashtag, "region": region})
+        return self._post("/api/hashtag/detail", {"hashtag": hashtag, "region": region})
 
-    def hashtag_posts(self, hashtag: str, count: int = 20, cursor: str = "0", region: str = "ID") -> Dict[str, Any]:
-        return self.request("POST", "/api/hashtag/posts", {"hashtag": hashtag, "count": count, "cursor": cursor, "region": region})
+    def hashtag_posts(self, hashtag: str = "", count: int = 20, cursor: str = "0", region: str = "ID", challenge_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._post(
+            "/api/hashtag/posts",
+            {"hashtag": hashtag or None, "challenge_id": challenge_id, "count": count, "cursor": cursor, "region": region},
+        )
+
+    # Premium: API.market key required
+
+    def video_transcript(
+        self,
+        item_id_or_url: str,
+        language: Optional[str] = None,
+        format: str = "json",
+        fresh: bool = False,
+    ) -> Dict[str, Any]:
+        """Premium. Segments, or SRT/VTT text with format="srt" or "vtt".
+
+        Automatic captions can be inaccurate.
+        """
+        body: Dict[str, Any] = (
+            {"item_id": item_id_or_url}
+            if item_id_or_url.isdigit()
+            else {"url": item_id_or_url}
+        )
+        body.update({"language": language, "format": format, "fresh": fresh})
+        return self._post("/api/video/transcript", body)
+
+    def creator_analytics(self, username: str, sample_size: int = 30, fresh: bool = False) -> Dict[str, Any]:
+        """Premium. Computed from recent posts, not official TikTok analytics."""
+        return self._post(
+            "/api/analytics/creator",
+            {"username": username, "sample_size": sample_size, "fresh": fresh},
+        )
+
+    def user_followers(self, username: str = "", count: int = 30, min_cursor: str = "0", sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        """Premium. One page of 30 per request; page with min_cursor."""
+        return self._post(
+            "/api/user/followers",
+            {"username": None if sec_uid else username, "secUid": sec_uid, "count": count, "min_cursor": min_cursor},
+        )
+
+    def user_following(self, username: str = "", count: int = 30, min_cursor: str = "0", sec_uid: Optional[str] = None) -> Dict[str, Any]:
+        """Premium. Private following lists return 403 FOLLOWING_PRIVATE."""
+        return self._post(
+            "/api/user/following",
+            {"username": None if sec_uid else username, "secUid": sec_uid, "count": count, "min_cursor": min_cursor},
+        )
+
+    def user_suggested(self, username: str = "", count: int = 30, user_id: Optional[str] = None) -> Dict[str, Any]:
+        """Premium."""
+        return self._post(
+            "/api/user/suggested",
+            {"username": None if user_id else username, "user_id": user_id, "count": count},
+        )
+
+    def live_search(self, keyword: str, count: int = 12, cursor: int = 0) -> Dict[str, Any]:
+        """Premium. Live rooms can end at any time."""
+        return self._post("/api/live/search", {"keyword": keyword, "count": count, "cursor": cursor})
+
+    def live_feed(self) -> Dict[str, Any]:
+        """Premium."""
+        return self._post("/api/live/feed", {})
+
+    def live_detail(self, room_id: str) -> Dict[str, Any]:
+        """Premium."""
+        return self._post("/api/live/detail", {"room_id": room_id})
+
+    def live_check_alive(self, room_id: str) -> Dict[str, Any]:
+        """Premium."""
+        return self._post("/api/live/check-alive", {"room_id": room_id})
+
+    def live_ranklist(self, room_id: str, anchor_id: Optional[str] = None) -> Dict[str, Any]:
+        """Premium. Top viewers; anchor_id is derived from the room when omitted."""
+        return self._post("/api/live/ranklist", {"room_id": room_id, "anchor_id": anchor_id})
+
+    def live_gifts(self) -> Dict[str, Any]:
+        """Premium."""
+        return self._post("/api/live/gifts", {})
+
+    def drama_categories(self, language: str = "id") -> Dict[str, Any]:
+        """Premium. Indonesia-region catalog, metadata in Indonesian or English."""
+        return self._post("/api/drama/categories", {"language": language})
+
+    def drama_list(
+        self,
+        count: int = 20,
+        cursor: str = "0",
+        language: str = "id",
+        store_region: str = "ID",
+        theme_type: str = "10",
+    ) -> Dict[str, Any]:
+        """Premium."""
+        return self._post(
+            "/api/drama/list",
+            {"count": count, "cursor": cursor, "language": language, "store_region": store_region, "theme_type": theme_type},
+        )
+
+    def drama_detail(self, drama_id: str, language: str = "id") -> Dict[str, Any]:
+        """Premium."""
+        return self._post("/api/drama/detail", {"drama_id": drama_id, "language": language})
+
+    def drama_episodes(
+        self,
+        drama_id: str,
+        count: int = 24,
+        cursor: str = "0",
+        language: str = "id",
+        store_region: str = "ID",
+    ) -> Dict[str, Any]:
+        """Premium. Episode list only; use download with an episode item ID for media."""
+        return self._post(
+            "/api/drama/episodes",
+            {"drama_id": drama_id, "count": count, "cursor": cursor, "language": language, "store_region": store_region},
+        )
+
+    def drama_recommendations(
+        self,
+        drama_id: str,
+        count: int = 20,
+        cursor: str = "0",
+        language: str = "id",
+        store_region: str = "ID",
+        author_uid: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Premium."""
+        return self._post(
+            "/api/drama/recommendations",
+            {
+                "drama_id": drama_id,
+                "author_uid": author_uid,
+                "count": count,
+                "cursor": cursor,
+                "language": language,
+                "store_region": store_region,
+            },
+        )

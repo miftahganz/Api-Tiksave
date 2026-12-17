@@ -1,136 +1,181 @@
 # tiksave-api
 
-Zero-dependency TypeScript and JavaScript client for [TikSave API](https://api.tiksave.web.id). Works in Node.js 18+, Deno, Bun, modern browsers, and Cloudflare Workers using native `fetch` and WebCrypto.
+TypeScript and JavaScript client for the [TikSave API](https://api.tiksave.web.id), a TikTok data API with 38 endpoints: search, profiles, posts, comments, downloads with quality variants, live rooms, short drama, transcripts, creator analytics, and follower lists. No dependencies. Runs on Node.js 18+, Deno, Bun, browsers, and Cloudflare Workers with native `fetch` and WebCrypto.
 
-- Live gateway: https://api.tiksave.web.id
-- Interactive API docs: https://api.tiksave.web.id/openapi
-- OpenAPI 3.0 spec: https://api.tiksave.web.id/api/openapi.json
+- Docs: https://api.tiksave.web.id/openapi
+- OpenAPI spec: https://api.tiksave.web.id/api/openapi.json
+- API.market plans: https://api.market/store/mxltic/tiktok-data-api
 - Repository: https://github.com/miftahganz/Api-Tiksave
 
-## Installation
+## Install
 
 ```bash
-# npm
 npm install tiksave-api
-
-# JSR
+# or, from JSR
 npx jsr add @tiksave/api
 ```
 
-## Quickstart
+## Two ways in
+
+**Free handshake path.** No key. The client registers a device, runs the handshake, and signs requests with HMAC-SHA256. It covers the 22 core endpoints at 50 requests per day per IP. Search and downloads share a 30 per day sub-quota. Premium endpoints return HTTP 403 with `error_code` `PREMIUM_ENDPOINT`.
+
+**API.market key.** All 38 endpoints, plan quotas instead of the free limits. Get a key at https://api.market/store/mxltic/tiktok-data-api. Plans at the time of writing: Free trial 100 calls for 7 days, Pro $9.99 for 2,500 calls per month, Ultra $29.99 for 10,000, Mega $59.99 for 25,000, pay as you go $0.007 per call.
 
 ```ts
 import { TikSaveClient, TikSaveError } from 'tiksave-api';
 
-const client = new TikSaveClient();
+// Free path
+const free = new TikSaveClient();
+const search = await free.searchVideo('kucing', { count: 5 });
+console.log('free quota left today', free.lastQuota?.remaining);
+
+// Marketplace key, premium endpoints included
+const client = new TikSaveClient({ apiKey: process.env.TIKSAVE_API_KEY });
 
 try {
   const video = await client.download('https://vt.tiktok.com/ZSGAgYpyv/');
-  const posts = await client.userPosts('mrbeast', { count: 10 });
-  const search = await client.searchVideo('kucing', { count: 5 });
-  const audioUrl = await client.downloadAudioUrl('https://vt.tiktok.com/ZSGAgYpyv/');
+  for (const q of video.data?.qualities ?? []) {
+    console.log(q.label, q.width, q.height, q.codec, q.size_bytes);
+  }
 
-  console.log({ video, posts, search, audioUrl });
+  const transcript = await client.videoTranscript('7706755650570751262', {
+    language: 'en',
+    format: 'srt',
+  });
+  console.log(transcript.data?.content?.slice(0, 200));
+
+  const analytics = await client.creatorAnalytics('mrbeast', { sampleSize: 30 });
+  console.log(analytics.data?.engagement?.engagement_rate_percent);
+
+  const followers = await client.userFollowers('mrbeast', { count: 30 });
+  console.log(followers.data?.users?.length);
 } catch (err) {
   if (err instanceof TikSaveError) {
     console.error(`HTTP ${err.status} (${err.code}): ${err.message}`);
+    if (err.isPremiumEndpoint) console.error('Get a key:', err.marketplaceUrl);
+    if (err.isQuotaExceeded) console.error('Retry after seconds:', err.retryAfter);
   }
 }
 ```
 
-## Client configuration
+Runnable versions live in [`examples/`](./examples).
 
-```ts
-const client = new TikSaveClient({
-  baseUrl: 'https://api.tiksave.web.id',
-  clientId: 'my_web_app',
-  platform: 'web',
-  deviceId: 'optional_custom_id',
-  deviceToken: 'optional_cached_device_token',
-  fetchImpl: fetch,
-});
-```
+## Configuration
 
-| Option | Default | Description |
+| Option | Default | Notes |
 | --- | --- | --- |
-| `baseUrl` | `https://api.tiksave.web.id` | Gateway base URL |
-| `deviceId` | `""` | Optional client device identifier |
-| `deviceToken` | `""` | Cached token from `/api/device/register` |
-| `clientId` | `"tiksave_js"` | Application identifier |
-| `platform` | `"js"` | Client platform label |
-| `fetchImpl` | `globalThis.fetch` | Custom `fetch` implementation |
+| `apiKey` | none | API.market key. Setting it switches to the marketplace gateway. |
+| `baseUrl` | free gateway, or marketplace gateway with `apiKey` | Override only for testing. |
+| `deviceId` | `""` | Free path device identifier. |
+| `deviceToken` | `""` | Cached token from `/api/device/register`. |
+| `clientId` | `"tiksave_js"` | Application identifier sent at handshake. |
+| `platform` | `"js"` | Platform label sent at handshake. |
+| `fetchImpl` | `globalThis.fetch` | Custom fetch, useful in tests. |
 
-## Methods and endpoints
+## Methods
 
-### Media, comments, and related
+All 38 endpoints have typed helpers. Premium means an API.market key is required.
 
-| Method | Endpoint | Parameters |
-| --- | --- | --- |
-| `download(urlOrId)` | `POST /api/download` | TikTok URL, short link, or item ID |
-| `downloadAudioUrl(urlOrId)` | `GET /api/download/audio` | Returns a signed MP3 download URL |
-| `downloadPhotosUrl(itemIdOrUrl, includeAudio?)` | `GET /api/download/photos` | Returns a signed ZIP download URL |
-| `comments(urlOrId, opts?)` | `POST /api/comments` | `urlOrId`, `{ count?, cursor?, region? }` |
-| `commentReplies(itemId, commentId, opts?)` | `POST /api/comment/replies` | `itemId`, `commentId`, `{ count?, cursor?, region? }` |
-| `related(itemId, opts?)` | `POST /api/related` | `itemId`, `{ count?, cursor?, region? }` |
+### Media and comments
+
+| Method | Endpoint |
+| --- | --- |
+| `download(urlOrId, opts?)` | `POST /api/download` |
+| `comments(awemeIdOrUrl, opts?)` | `POST /api/comments` |
+| `commentReplies(itemId, commentId, opts?)` | `POST /api/comment/replies` |
+| `related(itemId, opts?)` | `POST /api/related` |
+| `downloadAudioUrl(urlOrId)` | Signed MP3 URL, free path only |
+| `downloadPhotosUrl(itemIdOrUrl, includeAudio?)` | Signed photo ZIP URL, free path only |
+
+Download responses list quality variants in `data.qualities` with resolution, codec, format, and `size_bytes`, so you can pick a smaller file before downloading. Media links expire after two hours (`media_expires_at`). On `MEDIA_LINK_EXPIRED`, call `download` again with the item ID for a fresh link.
 
 ### Search and discovery
 
-| Method | Endpoint | Parameters |
-| --- | --- | --- |
-| `searchVideo(keyword, opts?)` | `POST /api/search/video` | `keyword`, `{ count?, cursor?, region? }` |
-| `searchPhoto(keyword, opts?)` | `POST /api/search/photo` | `keyword`, `{ count?, cursor?, region? }` |
-| `searchGeneral(keyword, opts?)` | `POST /api/search/general` | `keyword`, `{ count?, cursor?, region? }` |
-| `searchUser(keyword, opts?)` | `POST /api/search/user` | `keyword`, `{ count?, cursor?, region? }` |
-| `searchSuggest(keyword)` | `POST /api/search/suggest` | Autocomplete query string |
-| `explore(opts?)` | `POST /api/explore` | `{ count?, category?, region? }` |
-| `recommend(opts?)` | `POST /api/recommend` | `{ count?, cursor?, region? }` |
-
-### Creators, playlists, music, and hashtags
-
-| Method | Endpoint | Parameters |
-| --- | --- | --- |
-| `userDetail(uniqueId)` | `POST /api/user/detail` | Username or `secUid` |
-| `userPosts(uniqueId, opts?)` | `POST /api/user/posts` | `uniqueId`, `{ count?, cursor?, region? }` |
-| `userReposts(uniqueId, opts?)` | `POST /api/user/reposts` | `uniqueId`, `{ count?, cursor?, region? }` |
-| `userFavorites(uniqueId, opts?)` | `POST /api/user/favorites` | `uniqueId`, `{ count?, cursor?, region? }` |
-| `userStory(uniqueId, opts?)` | `POST /api/user/story` | `uniqueId`, `{ count?, cursor?, region? }` |
-| `userPlaylists(uniqueId, opts?)` | `POST /api/user/playlists` | `uniqueId`, `{ count?, cursor?, region? }` |
-| `playlistPosts(mixId, opts?)` | `POST /api/playlist/posts` | `mixId`, `{ count?, cursor?, region? }` |
-| `musicDetail(musicIdOrUrl, region?)` | `POST /api/music/detail` | Music ID or share URL, `region = "ID"` |
-| `musicPosts(musicIdOrUrl, opts?)` | `POST /api/music/posts` | `musicIdOrUrl`, `{ count?, cursor?, region? }` |
-| `hashtagDetail(hashtag, region?)` | `POST /api/hashtag/detail` | Hashtag name without `#`, `region = "ID"` |
-| `hashtagPosts(hashtag, opts?)` | `POST /api/hashtag/posts` | `hashtag`, `{ count?, cursor?, region? }` |
-
-### System and low-level helpers
-
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `health()` | `GET /api/health` | Gateway status, uptime, and live metrics |
-| `request(method, path, body?, query?)` | Any `/api/*` | Send a signed request to any endpoint |
-| `signedUrl(path, query)` | Any `GET /api/*` | Generate a signed URL with query auth params |
-
-## Authentication and rate limits
-
-The client handles authentication automatically:
-
-1. Registers a device via `POST /api/device/register` when no `deviceToken` is set.
-2. Exchanges the device token at `POST /api/auth/handshake` for a 30-minute session ticket.
-3. Signs every request with HMAC-SHA256 (`x-tiksave-timestamp`, `x-tiksave-nonce`, `x-tiksave-session`, `x-tiksave-signature`) and refreshes expired sessions automatically.
-
-Gateway rate limits:
-
-| Scope | Limit |
+| Method | Endpoint |
 | --- | --- |
-| Registered device (`device_token`) | 45 requests / minute per device (90 / min IP cap) |
-| Unregistered session | 30 requests / minute per IP |
-| Device registration | 10 requests / minute per IP |
-| Media proxy (`/api/m/*`) | 180 requests / minute per IP |
-| Free path total | 50 requests / day per IP |
-| Free path search + downloads | 30 requests / day per IP |
+| `searchVideo(keyword, opts?)` | `POST /api/search/video` |
+| `searchPhoto(keyword, opts?)` | `POST /api/search/photo` |
+| `searchGeneral(keyword, opts?)` | `POST /api/search/general` |
+| `searchUser(keyword, opts?)` | `POST /api/search/user` |
+| `searchSuggest(keyword, region?)` | `POST /api/search/suggest` |
+| `explore(opts?)` | `POST /api/explore` |
+| `recommend(opts?)` | `POST /api/recommend` |
 
-When a limit is exceeded, the gateway responds with HTTP `429` (`RATE_LIMIT_EXCEEDED`), and `TikSaveError.retryAfter` contains the wait time in seconds.
+Search is best effort against TikTok upstream. A page can return fewer items than `count`, and transient upstream failures return 503 with an `UPSTREAM_` error code. Retry those with backoff.
 
-The SDK runs on the free handshake path: 22 core endpoints. Premium endpoints (live, drama, transcript, creator analytics, followers/following/suggested) need an API.market key (https://api.market/store/mxltic/tiktok-data-api) and return HTTP `403` with `error_code` `PREMIUM_ENDPOINT` here. Daily free quotas return HTTP `429` with `FREE_QUOTA_EXCEEDED` or `FREE_HEAVY_QUOTA_EXCEEDED` and a `retry_after` wait.
+### Creators and playlists
+
+| Method | Endpoint |
+| --- | --- |
+| `userDetail(username, opts?)` | `POST /api/user/detail` |
+| `userPosts(username, opts?)` | `POST /api/user/posts` |
+| `userReposts(username, opts?)` | `POST /api/user/reposts` |
+| `userFavorites(username, opts?)` | `POST /api/user/favorites` |
+| `userStory(username, opts?)` | `POST /api/user/story` |
+| `userPlaylists(username, opts?)` | `POST /api/user/playlists` |
+| `playlistPosts(mixId, opts?)` | `POST /api/playlist/posts` |
+
+Pass a username, or a secUid starting with `MS4w`, or set `opts.secUid`.
+
+### Music and hashtags
+
+| Method | Endpoint |
+| --- | --- |
+| `musicDetail(musicId, region?)` | `POST /api/music/detail` |
+| `musicPosts(musicId, opts?)` | `POST /api/music/posts` |
+| `hashtagDetail(hashtag, region?)` | `POST /api/hashtag/detail` |
+| `hashtagPosts(hashtag, opts?)` | `POST /api/hashtag/posts` |
+
+The music ID comes from `music_info.id` in a post or download response, not from a media proxy URL.
+
+### Premium
+
+| Method | Endpoint |
+| --- | --- |
+| `videoTranscript(itemIdOrUrl, opts?)` | `POST /api/video/transcript` |
+| `creatorAnalytics(username, opts?)` | `POST /api/analytics/creator` |
+| `userFollowers(username, opts?)` | `POST /api/user/followers` |
+| `userFollowing(username, opts?)` | `POST /api/user/following` |
+| `userSuggested(username, opts?)` | `POST /api/user/suggested` |
+| `liveSearch(keyword, opts?)` | `POST /api/live/search` |
+| `liveFeed()` | `POST /api/live/feed` |
+| `liveDetail(roomId)` | `POST /api/live/detail` |
+| `liveCheckAlive(roomId)` | `POST /api/live/check-alive` |
+| `liveRanklist(roomId, anchorId?)` | `POST /api/live/ranklist` |
+| `liveGifts()` | `POST /api/live/gifts` |
+| `dramaCategories(language?)` | `POST /api/drama/categories` |
+| `dramaList(opts?)` | `POST /api/drama/list` |
+| `dramaDetail(dramaId, language?)` | `POST /api/drama/detail` |
+| `dramaEpisodes(dramaId, opts?)` | `POST /api/drama/episodes` |
+| `dramaRecommendations(dramaId, opts?)` | `POST /api/drama/recommendations` |
+
+Limits stated plainly: transcripts depend on caption tracks TikTok generated, automatic captions can be inaccurate, and `has_transcript: false` is a normal response. Creator analytics is computed from a sample of recent posts, not official TikTok analytics. Drama is an Indonesia-region catalog with Indonesian or English metadata; episode lists carry no media links, so use `download` with an episode item ID. Follower and following lists return one page of 30 per request, and private lists return 403 `FOLLOWING_PRIVATE`. Live rooms can end at any time.
+
+### Low level
+
+| Method | Notes |
+| --- | --- |
+| `request(method, path, body?, query?)` | Any endpoint, signed or keyed to match the client. |
+| `signedUrl(path, query)` | Signed GET URL, free path only. |
+| `health()` | Gateway status. |
+| `lastQuota` | Daily quota headers from the latest free-path response. |
+| `PREMIUM_ENDPOINTS` | The 16 premium paths. |
+
+## Errors
+
+Failures throw `TikSaveError` with English messages and fields you can branch on:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | HTTP status. |
+| `code` / `errorCode` | Stable code, for example `USER_NOT_FOUND`, `PREMIUM_ENDPOINT`, `FREE_QUOTA_EXCEEDED`. |
+| `retryAfter` | Seconds to wait on 429. |
+| `quotaResetAt` | Unix seconds when the daily free quota resets. |
+| `quotaLimit` | Daily limit that was hit. |
+| `marketplaceUrl` | Where to get a key, on premium errors. |
+| `isPremiumEndpoint` | True for 403 `PREMIUM_ENDPOINT`. Do not retry; get a key. |
+| `isQuotaExceeded` | True for daily quota 429s. Wait for `retryAfter`. |
+| `body` | Raw error body. |
 
 ## License
 
