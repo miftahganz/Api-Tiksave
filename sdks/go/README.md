@@ -87,7 +87,7 @@ Gateway rate limits:
 | Unregistered session | 30 requests / minute per IP |
 | Device registration | 10 requests / minute per IP |
 | Media proxy (`/api/m/*`) | 180 requests / minute per IP |
-| Free path total | 100 requests / day per IP |
+| Free path total | 50 requests / day per IP |
 | Free path search + downloads | 30 requests / day per IP |
 
 When a limit is exceeded, `Request` returns `*tiksave.APIError` with `Status == 429`, `Code == "RATE_LIMIT_EXCEEDED"`, and `RetryAfter` in seconds.

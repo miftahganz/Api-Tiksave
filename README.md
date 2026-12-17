@@ -26,7 +26,7 @@ Errors are consistent: English messages with a stable `error_code` you can branc
 
 ## Client SDKs
 
-Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically. Typed helpers cover the core endpoints. The SDKs run on the free handshake path, which covers the 22 core endpoints at 100 requests per day per IP (search and downloads share a 30 per day sub-quota). Premium endpoints (live, drama, transcript, creator analytics, followers/following/suggested) need an API.market key; calling them through the SDK returns HTTP 403 with `error_code` `PREMIUM_ENDPOINT`.
+Zero-dependency client SDKs handle device registration (`/api/device/register`), session handshake, token refresh, and HMAC-SHA256 request signing automatically. Typed helpers cover the core endpoints. The SDKs run on the free handshake path, which covers the 22 core endpoints at 50 requests per day per IP (search and downloads share a 30 per day sub-quota). Premium endpoints (live, drama, transcript, creator analytics, followers/following/suggested) need an API.market key; calling them through the SDK returns HTTP 403 with `error_code` `PREMIUM_ENDPOINT`.
 
 | Platform | Package | Install | Docs |
 | --- | --- | --- | --- |
@@ -226,12 +226,12 @@ Request and response schemas for every operation live in the [OpenAPI spec](http
 
 Two ways in:
 
-- **Free handshake path** (what the SDKs use): the 22 core endpoints, 100 requests per day per IP, with search and download endpoints sharing a tighter sub-quota of 30 per day per IP. Quotas use a fixed 24-hour window starting at your first request in the window.
+- **Free handshake path** (what the SDKs use): the 22 core endpoints, 50 requests per day per IP, with search and download endpoints sharing a tighter sub-quota of 30 per day per IP. Quotas use a fixed 24-hour window starting at your first request in the window.
 - **API.market plans**: all 38 endpoints, including the 16 premium ones (live, drama, transcript, creator analytics, followers/following/suggested), with plan quotas instead of the free limits. Get a key at https://api.market/store/mxltic/tiktok-data-api. The landing page and Scalar docs can demo premium endpoints within a small per-IP daily demo limit.
 
 | Scope | Limit |
 | --- | --- |
-| Free path total | 100 requests / day per IP (`FREE_QUOTA_EXCEEDED`) |
+| Free path total | 50 requests / day per IP (`FREE_QUOTA_EXCEEDED`) |
 | Free path search + downloads | 30 requests / day per IP (`FREE_HEAVY_QUOTA_EXCEEDED`) |
 | Registered device (`device_token`) | 45 requests / minute per device (90 / min IP cap) |
 | Unregistered session | 30 requests / minute per IP |
