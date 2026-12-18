@@ -1,4 +1,6 @@
-// Free handshake path: 22 core endpoints, 50 requests per day per IP.
+// Deprecated: free handshake path, 22 core endpoints, 50 requests per
+// day per IP. It will be retired. Migrate to a credit API key
+// (ts_live_...): https://tiksave.web.id/akun, see examples/credit.mjs.
 // Run: node examples/free.mjs
 import { TikSaveClient, TikSaveError } from 'tiksave-api';
 

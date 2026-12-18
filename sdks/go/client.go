@@ -20,16 +20,28 @@ import (
 )
 
 const (
-	Version            = "0.1.3"
-	FreeBaseURL        = "https://api.tiksave.web.id"
+	Version = "0.2.0"
+	// CreditBaseURL is the direct gateway for credit API keys.
+	CreditBaseURL = "https://api.tiksave.web.id"
+	// Deprecated: use CreditBaseURL. Same gateway; the free handshake
+	// path is deprecated and will be retired.
+	FreeBaseURL        = CreditBaseURL
 	MarketplaceBaseURL = "https://prod.api.market/api/v1/mxltic/tiktok-data-api"
 	MarketplaceURL     = "https://api.market/store/mxltic/tiktok-data-api"
+	// AccountURL is where credit API keys (ts_live_...) are created
+	// and topped up.
+	AccountURL = "https://tiksave.web.id/akun"
+
+	// Auth modes returned by Client.Mode.
+	ModeCredit      = "credit"
+	ModeMarketplace = "marketplace"
+	ModeHandshake   = "handshake"
 
 	emptyBodySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 )
 
-// PremiumEndpoints need an API.market key. The free handshake path
-// returns 403 PREMIUM_ENDPOINT for these.
+// PremiumEndpoints need a credit or API.market key. The deprecated
+// handshake path returns 403 PREMIUM_ENDPOINT for these.
 var PremiumEndpoints = []string{
 	"/api/live/search",
 	"/api/live/detail",
@@ -68,6 +80,12 @@ func (e *APIError) Error() string {
 
 func (e *APIError) IsPremiumEndpoint() bool {
 	return e.Code == "PREMIUM_ENDPOINT"
+}
+
+// IsInvalidAPIKey reports 401 INVALID_API_KEY: a wrong, disabled, or
+// expired credit key.
+func (e *APIError) IsInvalidAPIKey() bool {
+	return e.Code == "INVALID_API_KEY"
 }
 
 func (e *APIError) IsQuotaExceeded() bool {
@@ -112,9 +130,13 @@ type DramaOptions struct {
 
 // Client is safe for concurrent use.
 //
-// Without an API key it uses the free handshake path: 22 core
-// endpoints, 50 requests per day per IP. With an API.market key it
-// calls the marketplace gateway and all 38 endpoints are available.
+// The primary mode is a credit API key (ts_live_...) via
+// NewCreditClient: all 38 endpoints, 1 credit per successful request.
+// NewMarketplaceClient calls the API.market gateway instead.
+//
+// Without a key (NewClient) the deprecated free handshake path is
+// used: 22 core endpoints, 50 requests per day per IP. It will be
+// retired; migrate to a credit key from AccountURL.
 type Client struct {
 	BaseURL     string
 	APIKey      string
@@ -124,6 +146,8 @@ type Client struct {
 	Platform    string
 	HTTP        *http.Client
 
+	mode string
+
 	mu            sync.Mutex
 	sessionToken  string
 	sessionSecret string
@@ -131,30 +155,71 @@ type Client struct {
 	lastQuota     *QuotaInfo
 }
 
-// NewClient returns a free handshake-path client. An empty baseURL
-// uses https://api.tiksave.web.id.
-func NewClient(baseURL string) *Client {
-	if baseURL == "" {
-		baseURL = FreeBaseURL
-	}
+func newClient(baseURL, mode string) *Client {
 	return &Client{
 		BaseURL:  strings.TrimRight(baseURL, "/"),
 		ClientID: "tiksave_go",
 		Platform: "go",
 		HTTP:     &http.Client{Timeout: 30 * time.Second},
+		mode:     mode,
 	}
+}
+
+// NewCreditClient returns the primary client: a credit API key
+// (ts_live_...) sent as the x-api-key header to api.tiksave.web.id.
+// All 38 endpoints are available; each successful request costs
+// 1 credit. Create a key at AccountURL.
+func NewCreditClient(apiKey string) *Client {
+	c := newClient(CreditBaseURL, ModeCredit)
+	c.APIKey = apiKey
+	return c
 }
 
 // NewMarketplaceClient returns a client that calls the API.market
 // gateway with the given key. All 38 endpoints are available.
 func NewMarketplaceClient(apiKey string) *Client {
-	c := NewClient(MarketplaceBaseURL)
+	c := newClient(MarketplaceBaseURL, ModeMarketplace)
 	c.APIKey = apiKey
 	return c
 }
 
+// NewClient returns a free handshake-path client. An empty baseURL
+// uses https://api.tiksave.web.id.
+//
+// Deprecated: the free handshake path will be retired. Create an
+// account, make an API key, and use NewCreditClient instead:
+// https://tiksave.web.id/akun
+func NewClient(baseURL string) *Client {
+	if baseURL == "" {
+		baseURL = CreditBaseURL
+	}
+	return newClient(baseURL, ModeHandshake)
+}
+
+// Mode reports the auth mode: ModeCredit, ModeMarketplace, or
+// ModeHandshake. A Client built by hand with APIKey set is read by
+// key prefix: ts_live_ means credit, anything else marketplace.
+func (c *Client) Mode() string {
+	if c.mode != "" {
+		return c.mode
+	}
+	switch {
+	case strings.HasPrefix(c.APIKey, "ts_live_"):
+		return ModeCredit
+	case c.APIKey != "":
+		return ModeMarketplace
+	default:
+		return ModeHandshake
+	}
+}
+
 func (c *Client) Marketplace() bool {
-	return c.APIKey != ""
+	return c.Mode() == ModeMarketplace
+}
+
+// Credit reports whether the client uses a credit API key.
+func (c *Client) Credit() bool {
+	return c.Mode() == ModeCredit
 }
 
 // LastQuota returns quota headers from the most recent free-path
@@ -330,9 +395,12 @@ func (c *Client) Request(ctx context.Context, method, path string, body any, que
 	}
 	req.Header.Set("User-Agent", "tiksave-go/"+Version)
 
-	if c.Marketplace() {
+	switch c.Mode() {
+	case ModeMarketplace:
 		req.Header.Set("x-api-market-key", c.APIKey)
-	} else {
+	case ModeCredit:
+		req.Header.Set("x-api-key", c.APIKey)
+	default:
 		sessTok, sessSec, err := c.ensureSession(ctx)
 		if err != nil {
 			return nil, err
@@ -409,13 +477,24 @@ func (c *Client) Request(ctx context.Context, method, path string, body any, que
 	return out, nil
 }
 
-// SignedURL builds a signed download URL. Free handshake path only.
+// SignedURL builds a signed download URL for the deprecated
+// handshake path only. Credit keys travel in the x-api-key header,
+// so they cannot ride in a URL; use DownloadAudio or DownloadPhotos,
+// which return the bytes. The marketplace plan does not include
+// audio or photo ZIP routes.
+//
+// Deprecated: migrate to NewCreditClient and DownloadAudio /
+// DownloadPhotos.
 func (c *Client) SignedURL(ctx context.Context, path string, query url.Values) (string, error) {
-	if c.Marketplace() {
+	if c.Mode() != ModeHandshake {
+		msg := "Signed URLs are handshake-only, and the marketplace plan does not include audio or photo ZIP routes."
+		if c.Mode() == ModeCredit {
+			msg = "Signed URLs are handshake-only. With a credit key, use DownloadAudio or DownloadPhotos, which send the key in the x-api-key header and return the bytes."
+		}
 		return "", &APIError{
 			Status:  400,
-			Code:    "FREE_PATH_ONLY",
-			Message: "Signed URLs need the free handshake path. Use NewClient for audio and photo ZIP downloads.",
+			Code:    "SIGNED_URL_HANDSHAKE_ONLY",
+			Message: msg,
 		}
 	}
 	sessTok, sessSec, err := c.ensureSession(ctx)
@@ -439,10 +518,80 @@ func (c *Client) SignedURL(ctx context.Context, path string, query url.Values) (
 	return c.BaseURL + path + "?" + prefix + auth.Encode(), nil
 }
 
+func (c *Client) downloadBytes(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	if c.Mode() == ModeMarketplace {
+		return nil, &APIError{
+			Status:  400,
+			Code:    "MEDIA_DOWNLOAD_NOT_ON_MARKETPLACE",
+			Message: "Audio and photo ZIP downloads are not part of the marketplace plan. Use a credit key (ts_live_...) instead: " + AccountURL,
+		}
+	}
+	cq := canonicalQuery(query)
+	target := c.BaseURL + path
+	if cq != "" {
+		target += "?" + cq
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "tiksave-go/"+Version)
+	if c.Mode() == ModeCredit {
+		req.Header.Set("x-api-key", c.APIKey)
+	} else {
+		sessTok, sessSec, err := c.ensureSession(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+		nonce := randomNonce()
+		canonical := fmt.Sprintf("GET\n%s\n%s\n%s\n%s\n%s", path, cq, emptyBodySHA256, ts, nonce)
+		req.Header.Set("x-tiksave-timestamp", ts)
+		req.Header.Set("x-tiksave-nonce", nonce)
+		req.Header.Set("x-tiksave-session", sessTok)
+		req.Header.Set("x-tiksave-signature", hmacHex(canonical, sessSec))
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		errCode, _ := out["error_code"].(string)
+		if errCode == "" {
+			errCode, _ = out["error"].(string)
+		}
+		errMsg, _ := out["message"].(string)
+		return nil, &APIError{Status: resp.StatusCode, Code: errCode, Message: errMsg, Body: out}
+	}
+	return raw, nil
+}
+
+// DownloadAudio returns MP3 bytes with ID3 tags. Credit or handshake
+// mode; costs 1 credit on the credit path.
+func (c *Client) DownloadAudio(ctx context.Context, urlOrID string) ([]byte, error) {
+	return c.downloadBytes(ctx, "/api/download/audio", url.Values{"url": {urlOrID}})
+}
+
+// DownloadPhotos returns photo carousel ZIP bytes. Credit or
+// handshake mode; costs 1 credit on the credit path.
+func (c *Client) DownloadPhotos(ctx context.Context, itemIDOrURL string, includeAudio bool) ([]byte, error) {
+	return c.downloadBytes(ctx, "/api/download/photos", url.Values{
+		"item_id":       {itemIDOrURL},
+		"include_audio": {strconv.FormatBool(includeAudio)},
+	})
+}
+
 func (c *Client) Health(ctx context.Context) (map[string]any, error) {
 	base := c.BaseURL
 	if c.Marketplace() {
-		base = FreeBaseURL
+		base = CreditBaseURL
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/health", nil)
 	if err != nil {
@@ -667,7 +816,7 @@ func (c *Client) HashtagPosts(ctx context.Context, hashtag string, count int) (m
 	return c.post(ctx, "/api/hashtag/posts", map[string]any{"hashtag": hashtag, "count": count})
 }
 
-// Premium: API.market key required
+// Premium: credit or API.market key required (handshake returns 403)
 
 // VideoTranscript is premium. Format is "json", "srt", or "vtt".
 // Automatic captions can be inaccurate.

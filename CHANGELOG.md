@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+All SDKs: JavaScript/TypeScript (npm and JSR), Python, and Go.
+
+- Credit API key mode is now the primary path. Create an account at https://tiksave.web.id/akun, make a key (`ts_live_...`), and pass it as `apiKey` in JS, `api_key` in Python, or `NewCreditClient` in Go. Requests go to api.tiksave.web.id with the `x-api-key` header, all 38 endpoints are available with premium included, and each successful request costs 1 credit. Credit does not expire.
+- The free handshake path is deprecated and will be retired. It still works in this release: 22 core endpoints, 50 requests per day per IP. JS logs a one-time deprecation warning and Python raises a `DeprecationWarning` when a client is constructed with no key; Go marks `NewClient` and `SignedURL` as deprecated in godoc. No retirement date has been announced yet.
+- API.market mode is unchanged and now has explicit names: `marketplaceKey` in JS, `marketplace_key` in Python, `NewMarketplaceClient` in Go. A bare `apiKey` / `api_key` without the `ts_live_` prefix is still treated as an API.market key, as in 0.1.x, so existing marketplace code keeps working. Passing both keys is an error (`AMBIGUOUS_API_KEY`).
+- New byte helpers for audio and photo ZIP downloads in credit and handshake modes: `downloadAudio` / `downloadPhotos` in JS, `download_audio` / `download_photos` in Python, `DownloadAudio` / `DownloadPhotos` in Go. The credit key travels in a header, so signed URLs stay handshake-only and now refuse other modes with `SIGNED_URL_HANDSHAKE_ONLY` (previously `FREE_PATH_ONLY`). The marketplace plan still does not include audio or photo ZIP routes (`MEDIA_DOWNLOAD_NOT_ON_MARKETPLACE`).
+- Clients expose their auth mode (`mode` in JS and Python, `Mode()` in Go), and errors expose an invalid-key check (`isInvalidApiKey` / `is_invalid_api_key` / `IsInvalidAPIKey()`) for 401 `INVALID_API_KEY`.
+- READMEs and examples rewritten around the credit key, with migration steps from the handshake path. New `examples/credit.*` in JS and Python and `ExampleNewCreditClient` in Go.
+
 ## 0.1.3
 
 All SDKs: JavaScript/TypeScript (npm and JSR), Python, and Go.

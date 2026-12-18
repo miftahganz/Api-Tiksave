@@ -4,6 +4,7 @@ Python client for the [TikSave API](https://api.tiksave.web.id), a TikTok data A
 
 - Docs: https://api.tiksave.web.id/openapi
 - OpenAPI spec: https://api.tiksave.web.id/api/openapi.json
+- Credit API keys: https://tiksave.web.id/akun
 - API.market plans: https://api.market/store/mxltic/tiktok-data-api
 - Repository: https://github.com/miftahganz/Api-Tiksave
 
@@ -13,24 +14,26 @@ Python client for the [TikSave API](https://api.tiksave.web.id), a TikTok data A
 pip install tiksave-api
 ```
 
-## Two ways in
+## Three ways in
 
-**Free handshake path.** No key. The client registers a device, runs the handshake, and signs requests with HMAC-SHA256. It covers the 22 core endpoints at 50 requests per day per IP. Search and downloads share a 30 per day sub-quota. Premium endpoints return HTTP 403 with `error_code` `PREMIUM_ENDPOINT`.
+**Credit API key (primary).** Create an account at https://tiksave.web.id/akun, make a key (`ts_live_...`), and top up credit. The client sends the key as the `x-api-key` header to api.tiksave.web.id: all 38 endpoints, premium included, 1 credit per successful request, credit does not expire. Packs: 1,000 credits Rp25,000; 3,500 credits Rp75,000; 10,000 credits Rp199,000. Keys can carry their own per-minute rate limit, endpoint permissions, credit limit, and expiry.
 
-**API.market key.** All 38 endpoints, plan quotas instead of the free limits. Get a key at https://api.market/store/mxltic/tiktok-data-api. Plans at the time of writing: Free trial 100 calls for 7 days, Pro $9.99 for 2,500 calls per month, Ultra $29.99 for 10,000, Mega $59.99 for 25,000, pay as you go $0.007 per call.
+**API.market key.** All 38 endpoints, plan quotas instead of credit. Get a key at https://api.market/store/mxltic/tiktok-data-api. Plans at the time of writing: Free trial 100 calls for 7 days, Pro $9.99 for 2,500 calls per month, Ultra $29.99 for 10,000, Mega $59.99 for 25,000, pay as you go $0.007 per call.
+
+**Free handshake path (deprecated).** No key: the client registers a device, runs the handshake, and signs requests with HMAC-SHA256. It covers the 22 core endpoints at 50 requests per day per IP, search and downloads sharing a 30 per day sub-quota, and premium endpoints return HTTP 403 with `error_code` `PREMIUM_ENDPOINT`. This path will be retired. Constructing a client with no key raises a `DeprecationWarning` with the migration steps: create an account, make a key, pass it as `api_key`.
 
 ```python
 import os
 
 from tiksave import TikSaveClient, TikSaveError
 
-# Free path
-free = TikSaveClient()
-search = free.search_video("kucing", count=5)
-print("free quota left today", (free.last_quota or {}).get("remaining"))
+# Credit API key (primary), premium endpoints included
+client = TikSaveClient(api_key=os.environ["TIKSAVE_API_KEY"])  # ts_live_...
+search = client.search_video("kucing", count=5)
+print("search code", search["code"])
 
-# Marketplace key, premium endpoints included
-client = TikSaveClient(api_key=os.environ["TIKSAVE_API_KEY"])
+# API.market key instead
+paid = TikSaveClient(marketplace_key=os.environ["TIKSAVE_MARKETPLACE_KEY"])
 
 try:
     video = client.download("https://vt.tiktok.com/ZSGAgYpyv/")
@@ -49,6 +52,8 @@ try:
     print(len(followers["data"].get("users", [])))
 except TikSaveError as err:
     print(f"HTTP {err.status} ({err.code}): {err}")
+    if err.is_invalid_api_key:
+        print("Check your key at https://tiksave.web.id/akun")
     if err.is_premium_endpoint:
         print("Get a key:", err.marketplace_url)
     if err.is_quota_exceeded:
@@ -61,9 +66,10 @@ Runnable versions live in [`examples/`](./examples).
 
 | Parameter | Default | Notes |
 | --- | --- | --- |
-| `api_key` | `""` | API.market key. Setting it switches to the marketplace gateway. |
-| `base_url` | free gateway, or marketplace gateway with `api_key` | Override only for testing. |
-| `device_id` | `""` | Free path device identifier. |
+| `api_key` | `""` | Credit API key (`ts_live_...`). A key without that prefix is treated as an API.market key, as in 0.1.x. |
+| `marketplace_key` | `""` | API.market key. Setting it switches to the marketplace gateway. |
+| `base_url` | direct gateway, or marketplace gateway with `marketplace_key` | Override only for testing. |
+| `device_id` | `""` | Deprecated handshake device identifier. |
 | `device_token` | `""` | Cached token from `/api/device/register`. |
 | `client_id` | `"tiksave_py"` | Application identifier sent at handshake. |
 | `platform` | `"python"` | Platform label sent at handshake. |
@@ -71,7 +77,7 @@ Runnable versions live in [`examples/`](./examples).
 
 ## Methods
 
-All 38 endpoints have helpers. Premium means an API.market key is required.
+All 38 endpoints have helpers. Premium means a credit or API.market key is required; the deprecated handshake path returns 403 for those.
 
 ### Media and comments
 
@@ -81,8 +87,10 @@ All 38 endpoints have helpers. Premium means an API.market key is required.
 | `comments(aweme_id_or_url, count=20, cursor=0)` | `POST /api/comments` |
 | `comment_replies(item_id, comment_id, count=20, cursor=0)` | `POST /api/comment/replies` |
 | `related(item_id, count=12)` | `POST /api/related` |
-| `download_audio_url(url_or_id)` | Signed MP3 URL, free path only |
-| `download_photos_url(item_id_or_url, include_audio=False)` | Signed photo ZIP URL, free path only |
+| `download_audio(url_or_id)` | MP3 bytes with ID3 tags, credit or handshake mode |
+| `download_photos(item_id_or_url, include_audio=False)` | Photo ZIP bytes, credit or handshake mode |
+| `download_audio_url(url_or_id)` | Signed MP3 URL, deprecated handshake only |
+| `download_photos_url(item_id_or_url, include_audio=False)` | Signed photo ZIP URL, deprecated handshake only |
 
 Download responses list quality variants in `data.qualities` with resolution, codec, format, and `size_bytes`, so you can pick a smaller file before downloading. Media links expire after two hours (`media_expires_at`). On `MEDIA_LINK_EXPIRED`, call `download` again with the item ID for a fresh link.
 
@@ -152,10 +160,11 @@ Limits stated plainly: transcripts depend on caption tracks TikTok generated, au
 
 | Method | Notes |
 | --- | --- |
-| `request(method, path, body=None, query=None)` | Any endpoint, signed or keyed to match the client. |
-| `signed_url(path, query)` | Signed GET URL, free path only. |
+| `request(method, path, body=None, query=None)` | Any endpoint, keyed or signed to match the client mode. |
+| `mode` | `"credit"`, `"marketplace"`, or `"handshake"`. |
+| `signed_url(path, query)` | Signed GET URL, deprecated handshake only. |
 | `health()` | Gateway status. |
-| `last_quota` | Daily quota headers from the latest free-path response. |
+| `last_quota` | Daily quota headers from the latest handshake-path response. |
 | `PREMIUM_ENDPOINTS` | The 16 premium paths. |
 
 ## Errors
@@ -170,6 +179,7 @@ Failures raise `TikSaveError` with English messages and fields you can branch on
 | `quota_reset_at` | Unix seconds when the daily free quota resets. |
 | `quota_limit` | Daily limit that was hit. |
 | `marketplace_url` | Where to get a key, on premium errors. |
+| `is_invalid_api_key` | True for 401 `INVALID_API_KEY`: wrong, disabled, or expired credit key. |
 | `is_premium_endpoint` | True for 403 `PREMIUM_ENDPOINT`. Do not retry; get a key. |
 | `is_quota_exceeded` | True for daily quota 429s. Wait for `retry_after`. |
 | `body` | Raw error body. |

@@ -1,7 +1,7 @@
 {
   "name": "tiksave-api",
-  "version": "0.1.3",
-  "description": "TypeScript/JavaScript client for the TikSave TikTok data API. Free handshake path plus API.market key support for all 38 endpoints.",
+  "version": "0.2.0",
+  "description": "TypeScript/JavaScript client for the TikSave TikTok data API. Credit API key (ts_live_) primary mode, API.market key support, deprecated free handshake path. All 38 endpoints.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

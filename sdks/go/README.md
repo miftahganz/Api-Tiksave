@@ -4,6 +4,7 @@ Go client for the [TikSave API](https://api.tiksave.web.id), a TikTok data API w
 
 - Docs: https://api.tiksave.web.id/openapi
 - OpenAPI spec: https://api.tiksave.web.id/api/openapi.json
+- Credit API keys: https://tiksave.web.id/akun
 - API.market plans: https://api.market/store/mxltic/tiktok-data-api
 - Repository: https://github.com/miftahganz/Api-Tiksave
 
@@ -13,11 +14,13 @@ Go client for the [TikSave API](https://api.tiksave.web.id), a TikTok data API w
 go get github.com/miftahganz/Api-Tiksave/sdks/go
 ```
 
-## Two ways in
+## Three ways in
 
-**Free handshake path.** `NewClient("")` needs no key. The client registers a device, runs the handshake, and signs requests with HMAC-SHA256. It covers the 22 core endpoints at 50 requests per day per IP. Search and downloads share a 30 per day sub-quota. Premium endpoints return HTTP 403 with `error_code` `PREMIUM_ENDPOINT`.
+**Credit API key (primary).** Create an account at https://tiksave.web.id/akun, make a key (`ts_live_...`), and top up credit. `NewCreditClient(key)` sends the key as the `x-api-key` header to api.tiksave.web.id: all 38 endpoints, premium included, 1 credit per successful request, credit does not expire. Packs: 1,000 credits Rp25,000; 3,500 credits Rp75,000; 10,000 credits Rp199,000. Keys can carry their own per-minute rate limit, endpoint permissions, credit limit, and expiry.
 
-**API.market key.** `NewMarketplaceClient(key)` covers all 38 endpoints with plan quotas instead of the free limits. Get a key at https://api.market/store/mxltic/tiktok-data-api. Plans at the time of writing: Free trial 100 calls for 7 days, Pro $9.99 for 2,500 calls per month, Ultra $29.99 for 10,000, Mega $59.99 for 25,000, pay as you go $0.007 per call.
+**API.market key.** `NewMarketplaceClient(key)` covers all 38 endpoints with plan quotas instead of credit. Get a key at https://api.market/store/mxltic/tiktok-data-api. Plans at the time of writing: Free trial 100 calls for 7 days, Pro $9.99 for 2,500 calls per month, Ultra $29.99 for 10,000, Mega $59.99 for 25,000, pay as you go $0.007 per call.
+
+**Free handshake path (deprecated).** `NewClient("")` needs no key: the client registers a device, runs the handshake, and signs requests with HMAC-SHA256. It covers the 22 core endpoints at 50 requests per day per IP, search and downloads sharing a 30 per day sub-quota, and premium endpoints return HTTP 403 with `error_code` `PREMIUM_ENDPOINT`. This path will be retired; `NewClient` and `SignedURL` carry godoc `Deprecated:` notices. Migrate: create an account, make a key, switch to `NewCreditClient`.
 
 ```go
 package main
@@ -34,24 +37,25 @@ import (
 func main() {
 	ctx := context.Background()
 
-	// Free path
-	free := tiksave.NewClient("")
-	search, err := free.SearchVideo(ctx, "kucing", 5)
+	// Credit API key (primary), premium endpoints included
+	client := tiksave.NewCreditClient(os.Getenv("TIKSAVE_API_KEY")) // ts_live_...
+	search, err := client.SearchVideo(ctx, "kucing", 5)
 	if err == nil {
 		fmt.Println("search code", search["code"])
-		if quota := free.LastQuota(); quota != nil {
-			fmt.Println("free quota left today", quota.Remaining)
-		}
 	}
 
-	// Marketplace key, premium endpoints included
-	client := tiksave.NewMarketplaceClient(os.Getenv("TIKSAVE_API_KEY"))
+	// API.market key instead
+	paid := tiksave.NewMarketplaceClient(os.Getenv("TIKSAVE_MARKETPLACE_KEY"))
+	_ = paid
 
 	video, err := client.Download(ctx, "https://vt.tiktok.com/ZSGAgYpyv/")
 	if err != nil {
 		var apiErr *tiksave.APIError
 		if errors.As(err, &apiErr) {
 			fmt.Printf("HTTP %d (%s): %s\n", apiErr.Status, apiErr.Code, apiErr.Message)
+			if apiErr.IsInvalidAPIKey() {
+				fmt.Println("Check your key at", tiksave.AccountURL)
+			}
 			if apiErr.IsPremiumEndpoint() {
 				fmt.Println("Get a key:", apiErr.MarketplaceURL)
 			}
@@ -86,9 +90,9 @@ More examples live in [`example_test.go`](./example_test.go).
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `BaseURL` | free gateway, or marketplace gateway from `NewMarketplaceClient` | Override only for testing. |
-| `APIKey` | `""` | API.market key. Setting it switches to the marketplace gateway. |
-| `DeviceID` | `""` | Free path device identifier. |
+| `BaseURL` | direct gateway, or marketplace gateway from `NewMarketplaceClient` | Override only for testing. |
+| `APIKey` | `""` | Credit or API.market key, set by the constructors. On a hand-built client, a `ts_live_` prefix means credit mode, anything else marketplace. |
+| `DeviceID` | `""` | Deprecated handshake device identifier. |
 | `DeviceToken` | `""` | Cached token from `/api/device/register`. |
 | `ClientID` | `"tiksave_go"` | Application identifier sent at handshake. |
 | `Platform` | `"go"` | Platform label sent at handshake. |
@@ -96,7 +100,7 @@ More examples live in [`example_test.go`](./example_test.go).
 
 ## Methods
 
-All 38 endpoints have helpers. Premium means an API.market key is required. Every method takes `context.Context` first and returns `(map[string]any, error)`.
+All 38 endpoints have helpers. Premium means a credit or API.market key is required; the deprecated handshake path returns 403 for those. Every method takes `context.Context` first and returns `(map[string]any, error)`.
 
 ### Media and comments
 
@@ -106,8 +110,10 @@ All 38 endpoints have helpers. Premium means an API.market key is required. Ever
 | `Comments(ctx, awemeIDOrURL, count)` | `POST /api/comments` |
 | `CommentReplies(ctx, itemID, commentID, count, cursor)` | `POST /api/comment/replies` |
 | `Related(ctx, itemID, count)` | `POST /api/related` |
-| `DownloadAudioURL(ctx, urlOrID)` | Signed MP3 URL, free path only |
-| `DownloadPhotosURL(ctx, itemIDOrURL, includeAudio)` | Signed photo ZIP URL, free path only |
+| `DownloadAudio(ctx, urlOrID)` | MP3 bytes with ID3 tags, credit or handshake mode |
+| `DownloadPhotos(ctx, itemIDOrURL, includeAudio)` | Photo ZIP bytes, credit or handshake mode |
+| `DownloadAudioURL(ctx, urlOrID)` | Signed MP3 URL, deprecated handshake only |
+| `DownloadPhotosURL(ctx, itemIDOrURL, includeAudio)` | Signed photo ZIP URL, deprecated handshake only |
 
 Download responses list quality variants in `data.qualities` with resolution, codec, format, and `size_bytes`, so you can pick a smaller file before downloading. Media links expire after two hours (`media_expires_at`). On `MEDIA_LINK_EXPIRED`, call `Download` again with the item ID for a fresh link.
 
@@ -177,10 +183,11 @@ Limits stated plainly: transcripts depend on caption tracks TikTok generated, au
 
 | Method | Notes |
 | --- | --- |
-| `Request(ctx, method, path, body, query)` | Any endpoint, signed or keyed to match the client. |
-| `SignedURL(ctx, path, query)` | Signed GET URL, free path only. |
+| `Request(ctx, method, path, body, query)` | Any endpoint, keyed or signed to match the client mode. |
+| `Mode()` | `ModeCredit`, `ModeMarketplace`, or `ModeHandshake`. |
+| `SignedURL(ctx, path, query)` | Signed GET URL, deprecated handshake only. |
 | `Health(ctx)` | Gateway status. |
-| `LastQuota()` | Daily quota headers from the latest free-path response. |
+| `LastQuota()` | Daily quota headers from the latest handshake-path response. |
 | `PremiumEndpoints` | The 16 premium paths. |
 
 ## Errors
@@ -196,6 +203,7 @@ Failures return `*APIError` with English messages and fields you can branch on:
 | `QuotaResetAt` | Unix seconds when the daily free quota resets. |
 | `QuotaLimit` | Daily limit that was hit. |
 | `MarketplaceURL` | Where to get a key, on premium errors. |
+| `IsInvalidAPIKey()` | True for 401 `INVALID_API_KEY`: wrong, disabled, or expired credit key. |
 | `IsPremiumEndpoint()` | True for 403 `PREMIUM_ENDPOINT`. Do not retry; get a key. |
 | `IsQuotaExceeded()` | True for daily quota 429s. Wait for `RetryAfter`. |
 | `Body` | Raw error body. |

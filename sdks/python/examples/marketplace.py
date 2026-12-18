@@ -1,14 +1,14 @@
-"""Premium endpoints need an API.market key.
+"""API.market key mode. All 38 endpoints under plan quotas.
 
 https://api.market/store/mxltic/tiktok-data-api
-Run: TIKSAVE_API_KEY=your-key python examples/marketplace.py
+Run: TIKSAVE_MARKETPLACE_KEY=<key> python examples/marketplace.py
 """
 
 import os
 
 from tiksave import TikSaveClient, TikSaveError
 
-client = TikSaveClient(api_key=os.environ["TIKSAVE_API_KEY"])
+client = TikSaveClient(marketplace_key=os.environ["TIKSAVE_MARKETPLACE_KEY"])
 
 try:
     search = client.search_video("kucing", count=5)

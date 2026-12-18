@@ -100,3 +100,98 @@ func TestSearchSuggestLive(t *testing.T) {
 		t.Fatalf("unexpected code: %v", res["code"])
 	}
 }
+
+func TestCreditRequest(t *testing.T) {
+	var gotKey, gotMarketKey, gotSession, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("x-api-key")
+		gotMarketKey = r.Header.Get("x-api-market-key")
+		gotSession = r.Header.Get("x-tiksave-session")
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"status":"success","data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	c := NewCreditClient("ts_live_testkey")
+	c.BaseURL = srv.URL
+	if c.Mode() != ModeCredit || !c.Credit() || c.Marketplace() {
+		t.Fatalf("unexpected mode: %q", c.Mode())
+	}
+	res, err := c.CreatorAnalytics(context.Background(), "mrbeast", 30)
+	if err != nil {
+		t.Fatalf("CreatorAnalytics failed: %v", err)
+	}
+	if code, _ := res["code"].(float64); code != 0 {
+		t.Fatalf("unexpected code: %v", res["code"])
+	}
+	if gotKey != "ts_live_testkey" || gotMarketKey != "" || gotSession != "" || gotPath != "/api/analytics/creator" {
+		t.Fatalf("unexpected request: key=%q market=%q session=%q path=%q", gotKey, gotMarketKey, gotSession, gotPath)
+	}
+}
+
+func TestModeDetection(t *testing.T) {
+	if got := NewMarketplaceClient("k").Mode(); got != ModeMarketplace {
+		t.Fatalf("marketplace mode = %q", got)
+	}
+	if got := NewClient("").Mode(); got != ModeHandshake {
+		t.Fatalf("handshake mode = %q", got)
+	}
+	hand := &Client{APIKey: "ts_live_x"}
+	if got := hand.Mode(); got != ModeCredit {
+		t.Fatalf("hand-built credit mode = %q", got)
+	}
+	hand = &Client{APIKey: "market-key"}
+	if got := hand.Mode(); got != ModeMarketplace {
+		t.Fatalf("hand-built marketplace mode = %q", got)
+	}
+}
+
+func TestCreditDownloadAudio(t *testing.T) {
+	var gotKey, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("x-api-key")
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte("ID3fake-mp3"))
+	}))
+	defer srv.Close()
+
+	c := NewCreditClient("ts_live_testkey")
+	c.BaseURL = srv.URL
+	data, err := c.DownloadAudio(context.Background(), "https://vt.tiktok.com/ZSGAgYpyv/")
+	if err != nil {
+		t.Fatalf("DownloadAudio failed: %v", err)
+	}
+	if string(data) != "ID3fake-mp3" || gotKey != "ts_live_testkey" || gotPath != "/api/download/audio" {
+		t.Fatalf("unexpected download: data=%q key=%q path=%q", data, gotKey, gotPath)
+	}
+}
+
+func TestSignedURLRefusesCreditMode(t *testing.T) {
+	c := NewCreditClient("ts_live_testkey")
+	_, err := c.DownloadAudioURL(context.Background(), "x")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "SIGNED_URL_HANDSHAKE_ONLY" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestInvalidAPIKeyError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":-1,"status":"error","error_code":"INVALID_API_KEY","message":"Invalid, disabled, or expired API key."}`))
+	}))
+	defer srv.Close()
+
+	c := NewCreditClient("ts_live_bad")
+	c.BaseURL = srv.URL
+	_, err := c.UserDetail(context.Background(), "mrbeast")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected APIError, got %v", err)
+	}
+	if apiErr.Status != 401 || !apiErr.IsInvalidAPIKey() {
+		t.Fatalf("unexpected error fields: %+v", apiErr)
+	}
+}

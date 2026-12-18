@@ -6,18 +6,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import warnings
 from typing import Any, Dict, Optional
 
 EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 AUTH_QUERY_KEYS = {"ts", "timestamp", "sig", "signature", "nonce", "session"}
 
-VERSION = "0.1.3"
-FREE_BASE_URL = "https://api.tiksave.web.id"
+VERSION = "0.2.0"
+CREDIT_BASE_URL = "https://api.tiksave.web.id"
+# Deprecated alias. Same gateway; the free handshake path is deprecated.
+FREE_BASE_URL = CREDIT_BASE_URL
+# Where credit API keys (ts_live_...) are created and topped up.
+ACCOUNT_URL = "https://tiksave.web.id/akun"
+HANDSHAKE_DEPRECATION_MESSAGE = (
+    "TikSave free handshake mode is deprecated and will be retired. "
+    "Create an account, make an API key, and pass it as api_key "
+    f"(ts_live_...): {ACCOUNT_URL}"
+)
 MARKETPLACE_BASE_URL = "https://prod.api.market/api/v1/mxltic/tiktok-data-api"
 MARKETPLACE_URL = "https://api.market/store/mxltic/tiktok-data-api"
 
-# Endpoints that need an API.market key. The free handshake path
-# returns 403 PREMIUM_ENDPOINT for these.
+# Endpoints that need a credit or API.market key. The deprecated
+# handshake path returns 403 PREMIUM_ENDPOINT for these.
 PREMIUM_ENDPOINTS = (
     "/api/live/search",
     "/api/live/detail",
@@ -61,6 +71,11 @@ class TikSaveError(Exception):
     @property
     def is_premium_endpoint(self) -> bool:
         return self.code == "PREMIUM_ENDPOINT"
+
+    @property
+    def is_invalid_api_key(self) -> bool:
+        # 401 INVALID_API_KEY: wrong, disabled, or expired credit key.
+        return self.code == "INVALID_API_KEY"
 
     @property
     def is_quota_exceeded(self) -> bool:
@@ -113,24 +128,57 @@ def _parse_quota(headers: Any) -> Optional[Dict[str, int]]:
 class TikSaveClient:
     """Client for the TikSave API.
 
-    Without api_key it uses the free handshake path: 22 core endpoints,
-    50 requests per day per IP. With an API.market key it calls the
-    marketplace gateway and all 38 endpoints are available.
+    Primary mode is a credit API key (ts_live_...): pass it as api_key.
+    Requests go to api.tiksave.web.id with the x-api-key header, all 38
+    endpoints are available, and each successful request costs 1 credit.
+    Create a key at https://tiksave.web.id/akun.
+
+    An API.market key goes in marketplace_key and calls the marketplace
+    gateway. A bare api_key without the ts_live_ prefix is still treated
+    as an API.market key, as in SDK 0.1.x.
+
+    With no key at all the deprecated free handshake path is used:
+    22 core endpoints, 50 requests per day per IP. It will be retired;
+    migrate to a credit key.
     """
 
     def __init__(
         self,
         base_url: Optional[str] = None,
         api_key: str = "",
+        marketplace_key: str = "",
         device_id: str = "",
         device_token: str = "",
         client_id: str = "tiksave_py",
         platform: str = "python",
         timeout: float = 30.0,
     ) -> None:
-        self.api_key = api_key
-        self.marketplace = bool(api_key)
-        fallback = MARKETPLACE_BASE_URL if self.marketplace else FREE_BASE_URL
+        if api_key and marketplace_key:
+            raise TikSaveError(
+                "Pass either api_key (credit key, ts_live_...) or "
+                "marketplace_key (API.market), not both.",
+                400,
+                {"error_code": "AMBIGUOUS_API_KEY"},
+            )
+        if marketplace_key:
+            self.mode = "marketplace"
+            self.api_key = marketplace_key
+        elif api_key.startswith("ts_live_"):
+            self.mode = "credit"
+            self.api_key = api_key
+        elif api_key:
+            # 0.1.x behavior: a bare api_key was an API.market key.
+            self.mode = "marketplace"
+            self.api_key = api_key
+        else:
+            self.mode = "handshake"
+            self.api_key = ""
+            warnings.warn(
+                HANDSHAKE_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2
+            )
+        self.marketplace = self.mode == "marketplace"
+        self.credit = self.mode == "credit"
+        fallback = MARKETPLACE_BASE_URL if self.marketplace else CREDIT_BASE_URL
         self.base_url = (base_url or fallback).rstrip("/")
         self.device_id = device_id
         self.device_token = device_token
@@ -216,8 +264,10 @@ class TikSaveClient:
         if raw_bytes:
             headers["Content-Type"] = "application/json"
 
-        if self.marketplace:
+        if self.mode == "marketplace":
             headers["x-api-market-key"] = self.api_key
+        elif self.mode == "credit":
+            headers["x-api-key"] = self.api_key
         else:
             self._ensure_session()
             ts = str(int(time.time() * 1000))
@@ -274,13 +324,23 @@ class TikSaveClient:
             ) from exc
 
     def signed_url(self, path: str, query: Dict[str, Any]) -> str:
-        """Signed download URL. Free handshake path only."""
-        if self.marketplace:
+        """Signed download URL for the deprecated handshake path only.
+
+        Credit keys travel in the x-api-key header, so they cannot ride
+        in a URL; use download_audio / download_photos, which return
+        the bytes. The marketplace plan does not include audio or
+        photo ZIP routes.
+        """
+        if self.mode != "handshake":
             raise TikSaveError(
-                "Signed URLs need the free handshake path. Create a client "
-                "without api_key for audio and photo ZIP downloads.",
+                "Signed URLs are handshake-only. With a credit key, use "
+                "download_audio() or download_photos(), which send the "
+                "key in the x-api-key header and return the bytes."
+                if self.mode == "credit"
+                else "Signed URLs are handshake-only, and the marketplace "
+                "plan does not include audio or photo ZIP routes.",
                 400,
-                {"error_code": "FREE_PATH_ONLY"},
+                {"error_code": "SIGNED_URL_HANDSHAKE_ONLY"},
             )
         self._ensure_session()
         ts = str(int(time.time() * 1000))
@@ -298,8 +358,74 @@ class TikSaveClient:
         prefix = f"{cq}&" if cq else ""
         return f"{self.base_url}{path}?{prefix}{auth_qs}"
 
+    def _download_bytes(self, path: str, query: Dict[str, Any]) -> bytes:
+        if self.mode == "marketplace":
+            raise TikSaveError(
+                "Audio and photo ZIP downloads are not part of the "
+                "marketplace plan. Use a credit key (ts_live_...) "
+                f"instead: {ACCOUNT_URL}",
+                400,
+                {"error_code": "MEDIA_DOWNLOAD_NOT_ON_MARKETPLACE"},
+            )
+        cq = _canonical_query(query)
+        url = f"{self.base_url}{path}" + (f"?{cq}" if cq else "")
+        headers = {"User-Agent": f"tiksave-python/{VERSION}"}
+        if self.mode == "credit":
+            headers["x-api-key"] = self.api_key
+        else:
+            self._ensure_session()
+            ts = str(int(time.time() * 1000))
+            nonce = str(uuid.uuid4())
+            canonical = f"GET\n{path}\n{cq}\n{EMPTY_BODY_SHA256}\n{ts}\n{nonce}"
+            sig = hmac.new(
+                self._session_secret.encode("utf-8"),
+                canonical.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            headers.update(
+                {
+                    "x-tiksave-timestamp": ts,
+                    "x-tiksave-nonce": nonce,
+                    "x-tiksave-session": self._session_token,
+                    "x-tiksave-signature": sig,
+                }
+            )
+        req = urllib.request.Request(url, method="GET", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            raw_err = exc.read().decode("utf-8", errors="replace")
+            try:
+                err_body = json.loads(raw_err)
+            except Exception:
+                err_body = {"message": raw_err}
+            raise TikSaveError(
+                err_body.get("message") or f"HTTP {exc.code}", exc.code, err_body
+            ) from exc
+
+    def download_audio(self, url_or_id: str) -> bytes:
+        """MP3 bytes with ID3 tags. Credit or handshake mode.
+
+        Costs 1 credit on the credit path.
+        """
+        return self._download_bytes("/api/download/audio", {"url": url_or_id})
+
+    def download_photos(self, item_id_or_url: str, include_audio: bool = False) -> bytes:
+        """Photo carousel ZIP bytes. Credit or handshake mode.
+
+        Costs 1 credit on the credit path.
+        """
+        return self._download_bytes(
+            "/api/download/photos",
+            {
+                "item_id": item_id_or_url,
+                "include_audio": str(include_audio).lower(),
+            },
+        )
+
     def health(self) -> Dict[str, Any]:
-        base = FREE_BASE_URL if self.marketplace else self.base_url
+        base = CREDIT_BASE_URL if self.marketplace else self.base_url
         with urllib.request.urlopen(f"{base}/api/health", timeout=self.timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
@@ -421,7 +547,7 @@ class TikSaveClient:
             {"hashtag": hashtag or None, "challenge_id": challenge_id, "count": count, "cursor": cursor, "region": region},
         )
 
-    # Premium: API.market key required
+    # Premium: credit or API.market key required (handshake returns 403)
 
     def video_transcript(
         self,

@@ -1,4 +1,4 @@
-"""Free handshake path: 22 core endpoints, 50 requests per day per IP.
+"""Deprecated: free handshake path, 22 core endpoints, 50/day per IP. It will be retired; migrate to a credit key (ts_live_...): https://tiksave.web.id/akun, see examples/credit.py.
 
 Run: python examples/free.py
 """

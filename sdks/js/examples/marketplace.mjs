@@ -1,9 +1,9 @@
-// Premium endpoints need an API.market key:
+// API.market key mode. All 38 endpoints under plan quotas:
 // https://api.market/store/mxltic/tiktok-data-api
-// Run: TIKSAVE_API_KEY=your-key node examples/marketplace.mjs
+// Run: TIKSAVE_MARKETPLACE_KEY=<key> node examples/marketplace.mjs
 import { TikSaveClient, TikSaveError } from 'tiksave-api';
 
-const client = new TikSaveClient({ apiKey: process.env.TIKSAVE_API_KEY });
+const client = new TikSaveClient({ marketplaceKey: process.env.TIKSAVE_MARKETPLACE_KEY });
 
 try {
   const search = await client.searchVideo('kucing', { count: 5 });

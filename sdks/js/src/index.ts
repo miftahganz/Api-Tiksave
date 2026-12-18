@@ -1,13 +1,21 @@
 const EMPTY_BODY_SHA256 =
   'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
-export const VERSION = '0.1.3';
-export const FREE_BASE_URL = 'https://api.tiksave.web.id';
+export const VERSION = '0.2.0';
+export const CREDIT_BASE_URL = 'https://api.tiksave.web.id';
+/** @deprecated Use CREDIT_BASE_URL. Same gateway; the free handshake path is deprecated. */
+export const FREE_BASE_URL = CREDIT_BASE_URL;
+/** Where credit API keys (ts_live_...) are created and topped up. */
+export const ACCOUNT_URL = 'https://tiksave.web.id/akun';
+export const HANDSHAKE_DEPRECATION_MESSAGE =
+  'TikSave free handshake mode is deprecated and will be retired. ' +
+  'Create an account, make an API key, and pass it as apiKey (ts_live_...): ' +
+  ACCOUNT_URL;
 export const MARKETPLACE_BASE_URL =
   'https://prod.api.market/api/v1/mxltic/tiktok-data-api';
 export const MARKETPLACE_URL = 'https://api.market/store/mxltic/tiktok-data-api';
 
-/** Endpoints that need an API.market key. The free handshake path returns 403 PREMIUM_ENDPOINT for these. */
+/** Endpoints that need a credit or API.market key. The deprecated handshake path returns 403 PREMIUM_ENDPOINT for these. */
 export const PREMIUM_ENDPOINTS = [
   '/api/live/search',
   '/api/live/detail',
@@ -27,14 +35,25 @@ export const PREMIUM_ENDPOINTS = [
   '/api/user/suggested',
 ] as const;
 
+export type AuthMode = 'credit' | 'marketplace' | 'handshake';
+
 export interface TikSaveOptions {
   /**
-   * API.market key. When set, requests go to the marketplace gateway with
-   * the x-api-market-key header and all 38 endpoints are available.
-   * When omitted, the free handshake path is used: 22 core endpoints,
-   * 50 requests per day per IP.
+   * Credit API key (ts_live_...), the primary mode. Requests go to
+   * api.tiksave.web.id with the x-api-key header, all 38 endpoints are
+   * available, and each successful request costs 1 credit. Create a key
+   * at https://tiksave.web.id/akun.
+   *
+   * A key without the ts_live_ prefix is treated as an API.market key,
+   * as in SDK 0.1.x. Prefer marketplaceKey for that.
+   *
+   * With no key at all the deprecated free handshake path is used:
+   * 22 core endpoints, 50 requests per day per IP. It will be retired;
+   * migrate to a credit key.
    */
   apiKey?: string;
+  /** API.market key. Requests go to the marketplace gateway with the x-api-market-key header. */
+  marketplaceKey?: string;
   baseUrl?: string;
   deviceId?: string;
   deviceToken?: string;
@@ -221,6 +240,11 @@ export class TikSaveError extends Error {
     return this.code === 'PREMIUM_ENDPOINT';
   }
 
+  /** True for 401 INVALID_API_KEY: wrong, disabled, or expired credit key. */
+  get isInvalidApiKey(): boolean {
+    return this.code === 'INVALID_API_KEY';
+  }
+
   get isQuotaExceeded(): boolean {
     return (
       this.code === 'FREE_QUOTA_EXCEEDED' ||
@@ -230,9 +254,13 @@ export class TikSaveError extends Error {
   }
 }
 
+let handshakeWarned = false;
+
 export class TikSaveClient {
   readonly baseUrl: string;
+  readonly mode: AuthMode;
   readonly marketplace: boolean;
+  readonly credit: boolean;
   /** Quota headers from the most recent free-path response. */
   lastQuota?: QuotaInfo;
   private apiKey: string;
@@ -245,9 +273,34 @@ export class TikSaveClient {
   private initPromise: Promise<SessionState> | null = null;
 
   constructor(options: TikSaveOptions = {}) {
-    this.apiKey = options.apiKey ?? '';
-    this.marketplace = this.apiKey !== '';
-    const fallback = this.marketplace ? MARKETPLACE_BASE_URL : FREE_BASE_URL;
+    if (options.apiKey && options.marketplaceKey) {
+      throw new TikSaveError(
+        'Pass either apiKey (credit key, ts_live_...) or marketplaceKey (API.market), not both.',
+        400,
+        { error_code: 'AMBIGUOUS_API_KEY' }
+      );
+    }
+    if (options.marketplaceKey) {
+      this.mode = 'marketplace';
+      this.apiKey = options.marketplaceKey;
+    } else if (options.apiKey?.startsWith('ts_live_')) {
+      this.mode = 'credit';
+      this.apiKey = options.apiKey;
+    } else if (options.apiKey) {
+      // 0.1.x behavior: a bare apiKey was an API.market key.
+      this.mode = 'marketplace';
+      this.apiKey = options.apiKey;
+    } else {
+      this.mode = 'handshake';
+      this.apiKey = '';
+      if (!handshakeWarned) {
+        handshakeWarned = true;
+        console.warn(HANDSHAKE_DEPRECATION_MESSAGE);
+      }
+    }
+    this.marketplace = this.mode === 'marketplace';
+    this.credit = this.mode === 'credit';
+    const fallback = this.marketplace ? MARKETPLACE_BASE_URL : CREDIT_BASE_URL;
     this.baseUrl = (options.baseUrl ?? fallback).replace(/\/+$/, '');
     this.deviceId = options.deviceId ?? '';
     this.deviceToken = options.deviceToken ?? '';
@@ -327,8 +380,10 @@ export class TikSaveClient {
     const headers: Record<string, string> = {};
     if (rawBody) headers['Content-Type'] = 'application/json';
 
-    if (this.marketplace) {
+    if (this.mode === 'marketplace') {
       headers['x-api-market-key'] = this.apiKey;
+    } else if (this.mode === 'credit') {
+      headers['x-api-key'] = this.apiKey;
     } else {
       const sess = await this.ensureSession();
       const ts = String(Date.now());
@@ -367,16 +422,23 @@ export class TikSaveClient {
     return data as ApiResponse<T>;
   }
 
-  /** Signed download URL. Free handshake path only; the marketplace plan does not include audio or photo ZIP routes. */
+  /**
+   * Signed download URL for the deprecated handshake path only.
+   * Credit keys travel in the x-api-key header, so they cannot ride in a
+   * URL; use downloadAudio / downloadPhotos, which return the bytes.
+   * The marketplace plan does not include audio or photo ZIP routes.
+   */
   async signedUrl(
     path: string,
     query: Record<string, string | number | boolean | undefined>
   ): Promise<string> {
-    if (this.marketplace) {
+    if (this.mode !== 'handshake') {
       throw new TikSaveError(
-        'Signed URLs need the free handshake path. Create a client without apiKey for audio and photo ZIP downloads.',
+        this.mode === 'credit'
+          ? 'Signed URLs are handshake-only. With a credit key, use downloadAudio() or downloadPhotos(), which send the key in the x-api-key header and return the bytes.'
+          : 'Signed URLs are handshake-only, and the marketplace plan does not include audio or photo ZIP routes.',
         400,
-        { error_code: 'FREE_PATH_ONLY' }
+        { error_code: 'SIGNED_URL_HANDSHAKE_ONLY' }
       );
     }
     const sess = await this.ensureSession();
@@ -393,6 +455,58 @@ export class TikSaveClient {
     });
     const prefix = canonicalQuery ? `${canonicalQuery}&` : '';
     return `${this.baseUrl}${path}?${prefix}${authParams.toString()}`;
+  }
+
+  private async downloadBytes(
+    path: string,
+    query: Record<string, string | number | boolean | undefined>
+  ): Promise<Uint8Array> {
+    if (this.mode === 'marketplace') {
+      throw new TikSaveError(
+        'Audio and photo ZIP downloads are not part of the marketplace plan. Use a credit key (ts_live_...) instead: ' +
+          ACCOUNT_URL,
+        400,
+        { error_code: 'MEDIA_DOWNLOAD_NOT_ON_MARKETPLACE' }
+      );
+    }
+    const canonicalQuery = buildCanonicalQuery(query);
+    const headers: Record<string, string> = {};
+    if (this.mode === 'credit') {
+      headers['x-api-key'] = this.apiKey;
+    } else {
+      const sess = await this.ensureSession();
+      const ts = String(Date.now());
+      const nonce = globalThis.crypto.randomUUID();
+      const canonical = `GET\n${path}\n${canonicalQuery}\n${EMPTY_BODY_SHA256}\n${ts}\n${nonce}`;
+      headers['x-tiksave-timestamp'] = ts;
+      headers['x-tiksave-nonce'] = nonce;
+      headers['x-tiksave-session'] = sess.sessionToken;
+      headers['x-tiksave-signature'] = await hmacSha256Hex(canonical, sess.sessionSecret);
+    }
+    const qs = canonicalQuery ? `?${canonicalQuery}` : '';
+    const res = await this.fetchFn(`${this.baseUrl}${path}${qs}`, { method: 'GET', headers });
+    if (!res.ok) {
+      const data: any = await res.json().catch(() => null);
+      throw new TikSaveError(
+        data?.message || `Request failed with HTTP ${res.status}`,
+        res.status,
+        data
+      );
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
+  /** MP3 bytes with ID3 tags. Credit or handshake mode; costs 1 credit on the credit path. */
+  downloadAudio(urlOrId: string): Promise<Uint8Array> {
+    return this.downloadBytes('/api/download/audio', { url: urlOrId });
+  }
+
+  /** Photo carousel ZIP bytes. Credit or handshake mode; costs 1 credit on the credit path. */
+  downloadPhotos(itemIdOrUrl: string, includeAudio = false): Promise<Uint8Array> {
+    return this.downloadBytes('/api/download/photos', {
+      item_id: itemIdOrUrl,
+      include_audio: includeAudio,
+    });
   }
 
   async health(): Promise<any> {
@@ -537,7 +651,7 @@ export class TikSaveClient {
     });
   }
 
-  // Premium: API.market key required
+  // Premium: credit or API.market key required (handshake returns 403)
 
   /** Premium. Transcript segments, or SRT/VTT text with format. Automatic captions can be inaccurate. */
   videoTranscript(itemIdOrUrl: string, opts: TranscriptOptions = {}) {
