@@ -304,6 +304,7 @@ Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit
 - [About](https://api.tiksave.web.id/about)
 - [Terms of Service](https://api.tiksave.web.id/tos)
 - [Privacy Policy](https://api.tiksave.web.id/privacy)
+- [Support TikSave](https://tiksave.web.id/sponsor)
 
 ## Repository
 
