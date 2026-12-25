@@ -27,7 +27,7 @@ Errors are consistent: English messages with a stable `error_code` you can branc
 
 ## Client SDKs
 
-Zero-dependency client SDKs cover all 38 endpoints with typed helpers, in three modes. The primary mode is a credit API key (`ts_live_...`): pass it as `apiKey` in JS, `api_key` in Python, or `NewCreditClient` in Go, and the same helpers call the direct gateway with the `x-api-key` header. All 38 endpoints are available, premium included, at 1 credit per successful request; credit does not expire. Create a key and top up at https://tiksave.web.id/akun (1,000 credits Rp25,000; 3,500 credits Rp75,000; 10,000 credits Rp199,000). With an API.market key (`marketplaceKey` in JS, `marketplace_key` in Python, `NewMarketplaceClient` in Go) the helpers call the marketplace gateway under plan quotas. The free handshake path still works for now (22 core endpoints, 50 requests per day per IP) but is deprecated and will be retired; migrate to a credit key. Errors expose `error_code`, `retry_after`, `quota_reset_at`, and `marketplace_url` as typed fields. Version 0.2.0; see [CHANGELOG.md](./CHANGELOG.md).
+Zero-dependency client SDKs cover all 38 endpoints with typed helpers, in three modes. The primary mode is a credit API key (`ts_live_...`): pass it as `apiKey` in JS, `api_key` in Python, or `NewCreditClient` in Go, and the same helpers call the direct gateway with the `x-api-key` header. All 38 endpoints are available, premium included, at 1 credit per successful request; credit does not expire. Create a key and top up at https://tiksave.web.id/akun (1,000 credits Rp25,000; 3,500 credits Rp75,000; 10,000 credits Rp199,000). With an API.market key (`marketplaceKey` in JS, `marketplace_key` in Python, `NewMarketplaceClient` in Go) the helpers call the marketplace gateway under plan quotas. The free handshake path was retired on 25 December 2025 and returns 410 `FREE_HANDSHAKE_RETIRED`; use a credit key or an API.market key. Errors expose `error_code`, `retry_after`, `quota_reset_at`, and `marketplace_url` as typed fields. Version 0.2.0; see [CHANGELOG.md](./CHANGELOG.md).
 
 | Platform | Package | Install | Docs |
 | --- | --- | --- | --- |
@@ -95,15 +95,15 @@ A wrong, disabled, or expired key returns HTTP 401 with `error_code` `INVALID_AP
 
 ### Migrating from the free handshake path
 
-The handshake path is deprecated and will be retired. To migrate:
+The handshake path was retired on 25 December 2025 and returns 410 `FREE_HANDSHAKE_RETIRED`. To migrate:
 
 1. Create an account and an API key at https://tiksave.web.id/akun, then top up credit.
 2. Upgrade the SDK to 0.2.0 or later and pass the key (`apiKey` in JS, `api_key` in Python, `NewCreditClient` in Go). Hand-rolled clients drop the handshake and signing headers and send `x-api-key` instead.
 3. Audio and photo ZIP downloads move from signed URLs to the byte helpers (`downloadAudio` / `download_audio` / `DownloadAudio`), because the key travels in a header and cannot ride in a URL.
 
-### Deprecated: handshake signing
+### Retired: handshake signing
 
-Protected `/api/*` routes on the old free path need a short-lived session ticket plus HMAC-SHA256 request signing. The handshake is public and returns a session token and secret valid for 30 minutes. This path covers the 22 core endpoints at 50 requests per day per IP and will be retired; new integrations should use a credit key.
+The old free path (session ticket plus HMAC-SHA256 signing, 22 core endpoints, 50 requests per day per IP) was retired on 25 December 2025. `POST /api/auth/handshake` and unsigned data requests return 410 `FREE_HANDSHAKE_RETIRED`. The signing reference below is kept only so old integrations can recognize what to remove; use a credit key.
 
 ```bash
 # 1. Request a session ticket
@@ -176,7 +176,7 @@ Prefer not to sign by hand? Use a credit key, or the interactive docs at [api.ti
 
 ## Endpoints
 
-38 data endpoints in the current OpenAPI spec, grouped by job, plus session, health, and media-token routes. Endpoints marked **Premium** need a credit or API.market key; the other 22 are the core set the deprecated handshake path can reach.
+38 data endpoints in the current OpenAPI spec, grouped by job, plus session, health, and media-token routes. Endpoints marked **Premium** need a credit or API.market key; all 38 need a key since the free handshake path was retired on 25 December 2025.
 
 ### Media and downloads
 
@@ -259,7 +259,7 @@ Prefer not to sign by hand? Use a credit key, or the interactive docs at [api.ti
 | Method | Path | Description |
 | --- | --- | --- |
 | `POST` | `/api/device/register` | Issue a signed `device_id` and `device_token` for per-device quotas |
-| `POST` | `/api/auth/handshake` | Issue HMAC session ticket |
+| `POST` | `/api/auth/handshake` | Retired 25 December 2025, returns 410 `FREE_HANDSHAKE_RETIRED` |
 | `GET` | `/api/health` | Service status and average latency |
 
 Request and response schemas for every operation live in the [OpenAPI spec](https://api.tiksave.web.id/api/openapi.json).
@@ -270,27 +270,25 @@ Three ways in:
 
 - **Credit API key** (primary): `x-api-key: ts_live_...` against api.tiksave.web.id. All 38 endpoints, premium included, 1 credit per successful request, credit does not expire. Packs: 1,000 credits Rp25,000; 3,500 credits Rp75,000; 10,000 credits Rp199,000. Create a key and top up at https://tiksave.web.id/akun.
 - **API.market plans**: all 38 endpoints, including the 16 premium ones (live, drama, transcript, creator analytics, followers/following/suggested), with plan quotas instead of credit. Get a key at https://api.market/store/mxltic/tiktok-data-api. The landing page and Scalar docs can demo premium endpoints within a small per-IP daily demo limit.
-- **Free handshake path** (deprecated, will be retired): the 22 core endpoints, 50 requests per day per IP, with search and download endpoints sharing a tighter sub-quota of 30 per day per IP. Quotas use a fixed 24-hour window starting at your first request in the window. Migrate to a credit key; see the migration steps above.
+- **Free handshake path** (retired 25 December 2025): returns 410 `FREE_HANDSHAKE_RETIRED`. Migrate to a credit key; see the migration steps above.
 
 | Scope | Limit |
 | --- | --- |
-| Deprecated handshake total | 50 requests / day per IP (`FREE_QUOTA_EXCEEDED`) |
-| Deprecated handshake search + downloads | 30 requests / day per IP (`FREE_HEAVY_QUOTA_EXCEEDED`) |
 | Registered device (`device_token`) | 45 requests / minute per device (90 / min IP cap) |
 | Unregistered session | 30 requests / minute per IP |
 | Device registration | 10 requests / minute per IP |
 | Media proxy (`/api/m/*`) | 180 requests / minute per IP |
 
-Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers for the per-minute limit, plus `X-Free-Quota-Limit`, `X-Free-Quota-Remaining`, and `X-Free-Quota-Reset` (Unix seconds) on handshake-path data requests. Requests exceeding a limit receive HTTP `429` with a `Retry-After` header; daily-quota errors also carry `quota_reset_at`. Premium endpoints on the handshake path receive HTTP `403` with `error_code` `PREMIUM_ENDPOINT`.
+Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers for the per-minute limit. Requests exceeding a limit receive HTTP `429` with a `Retry-After` header; daily-quota errors also carry `quota_reset_at`. Unsigned requests receive HTTP `410` with `error_code` `FREE_HANDSHAKE_RETIRED`.
 
 ## Known limits
 
-- Upstream failures return a clear English error with a stable `error_code` and a matching HTTP status, for example `UPSTREAM_EMPTY` or `UPSTREAM_TIMEOUT` with `503`. Retry transient errors with backoff instead of hammering; a fresh handshake is cheap if the ticket expired.
+- Upstream failures return a clear English error with a stable `error_code` and a matching HTTP status, for example `UPSTREAM_EMPTY` or `UPSTREAM_TIMEOUT` with `503`. Retry transient errors with backoff instead of hammering; 
 - Media links expire after two hours. On `MEDIA_LINK_EXPIRED`, call the original endpoint again with the same item ID to get a fresh link.
 - Transcripts depend on caption tracks TikTok generated for the video. Not every video has one; the response says `has_transcript: false` instead of failing. Automatic captions can be inaccurate.
 - Creator analytics is computed from a sample of recent posts, not official TikTok analytics. The response states the sample it used.
-- Premium endpoints called through the deprecated handshake path return `403 PREMIUM_ENDPOINT`; that is a plan boundary, not a transient error, so do not retry it. Use a credit or API.market key. Daily free quotas return `429 FREE_QUOTA_EXCEEDED` or `FREE_HEAVY_QUOTA_EXCEEDED` with `retry_after` and `quota_reset_at`. A wrong, disabled, or expired credit key returns `401 INVALID_API_KEY`.
-- Handshake session tickets expire after 30 minutes. Re-run the handshake instead of reusing an old signature, or drop the handshake entirely and use a credit key.
+- Unsigned requests return `410 FREE_HANDSHAKE_RETIRED`; do not retry them without a key. A wrong, disabled, or expired credit key returns `401 INVALID_API_KEY`.
+- Handshake session tickets no longer work. Drop the handshake and signing headers, and use a credit key.
 - There is no dedicated search-by-sound endpoint yet. Search videos first, take the music ID from a result, then call `/api/music/posts`.
 
 ## Stack
